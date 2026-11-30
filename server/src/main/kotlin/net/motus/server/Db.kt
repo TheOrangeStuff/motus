@@ -81,6 +81,13 @@ class Db(dataDir: File) {
             s.executeUpdate("CREATE UNIQUE INDEX insights_period ON insights(vehicle_id, kind, period_start)")
             s.executeUpdate("PRAGMA user_version=2")
         }
+        if (version < 3) createStatement().use { s ->
+            s.executeUpdate("""CREATE TABLE scans(id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, taken_at INTEGER NOT NULL, protocol TEXT NOT NULL,
+                queries INTEGER NOT NULL, answered INTEGER NOT NULL, report TEXT NOT NULL)""")
+            s.executeUpdate("CREATE UNIQUE INDEX scans_vehicle ON scans(vehicle_id, taken_at)")
+            s.executeUpdate("PRAGMA user_version=3")
+        }
     }
 
     // ---------- helpers ----------
@@ -373,6 +380,21 @@ class Db(dataDir: File) {
     fun insightsSince(t: Long): Int = q { one("SELECT COUNT(*) c FROM insights WHERE created_at > ?", t) { it.getInt("c") } ?: 0 }
 
     fun deleteInsight(id: Long) = q { exec("DELETE FROM insights WHERE id=?", id) }
+
+    // ---------- car scans ----------
+    fun saveScan(r: ScanReport, userId: Long, queries: Int, answered: Int) = q {
+        exec("INSERT OR IGNORE INTO scans(vehicle_id, user_id, taken_at, protocol, queries, answered, report) VALUES(?,?,?,?,?,?,?)",
+            r.vehicleId, userId, r.takenAt, r.protocol, queries, answered, MotusJson.encodeToString(ScanReport.serializer(), r))
+    }
+
+    fun scans(vehicleId: Long): List<ScanInfo> = q {
+        list("""SELECT s.id, s.vehicle_id, s.taken_at, s.protocol, s.queries, s.answered, u.display_name by_name FROM scans s
+            LEFT JOIN users u ON u.id=s.user_id WHERE s.vehicle_id=? ORDER BY s.taken_at DESC""", vehicleId) {
+            ScanInfo(it.getLong("id"), it.getLong("vehicle_id"), it.getLong("taken_at"), it.getString("protocol"), it.getInt("queries"), it.getInt("answered"), it.getString("by_name") ?: "")
+        }
+    }
+
+    fun scanReport(id: Long): String? = q { one("SELECT report FROM scans WHERE id=?", id) { it.getString("report") } }
 
     fun close() = conn.close()
 }

@@ -160,3 +160,25 @@ data class InsightDto(
     val text: String,
     val createdAt: Long = 0,
 )
+
+/** One query sent during a car scan and the adapter's raw reply. */
+@Serializable
+data class ScanEntry(val section: String, val cmd: String, val header: String? = null, val reply: String, val ms: Long = 0)
+
+/**
+ * Everything a car answered during "Scan this car" (read-only queries only).
+ * The VIN is never included: its reply is replaced with a placeholder.
+ */
+@Serializable
+data class ScanReport(
+    val vehicleId: Long,
+    val takenAt: Long,
+    val protocol: String,
+    val isCan: Boolean,
+    val engineRunning: Boolean,
+    val appVersion: String = "",
+    val entries: List<ScanEntry>,
+)
+
+@Serializable
+data class ScanInfo(val id: Long, val vehicleId: Long, val takenAt: Long, val protocol: String, val queries: Int, val answered: Int, val by: String = "")

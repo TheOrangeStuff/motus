@@ -576,6 +576,23 @@ async function garage(editId) {
       state.vehicleId = saved.id; localStorage.setItem("motus.vehicle", saved.id); location.hash = "#/garage"; route();
     } catch (err) { $(".err", form).textContent = err.message; }
   };
+  // Raw "Scan this car" reports for the selected vehicle.
+  const sv = state.vehicles.find(x => x.id === state.vehicleId);
+  if (sv) {
+    const scans = await api(`/api/vehicles/${sv.id}/scans`);
+    const box = h(`<div class="panel"><h3>Car scans · ${esc(sv.name)}</h3>
+      <p class="help">Made with "Scan this car" on the app's Codes tab: everything the car answered, read-only, VIN left out.</p>
+      ${scans.length ? `<table><tbody>${scans.map(x => `<tr><td>${fmtDate(x.takenAt)}</td><td>${esc(x.protocol)}</td><td>${x.answered} of ${x.queries} answered</td><td>${esc(x.by)}</td>
+        <td><button class="ghost" data-scan="${x.id}">Download</button></td></tr>`).join("")}</tbody></table>` : `<div class="muted">No scans yet.</div>`}</div>`);
+    box.onclick = async e => {
+      const id = e.target.dataset?.scan; if (!id) return;
+      const json = await api(`/api/scans/${id}`);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(json, null, 2)], { type: "application/json" }));
+      a.download = `motus-scan-${sv.name.replace(/[^A-Za-z0-9]+/g, "-")}-${id}.json`; a.click(); URL.revokeObjectURL(a.href);
+    };
+    view.append(box);
+  }
   const arch = $("[data-archive]", form);
   if (arch) arch.onclick = async () => { if (confirm(`Remove ${v.name}? Its trips stay in the database but it disappears from the app.`)) { await api(`/api/vehicles/${v.id}`, { method: "DELETE" }); location.hash = "#/garage"; route(); } };
 }

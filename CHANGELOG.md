@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.0
+
+- **Scan this car** (Codes tab): about a minute of read-only questions to find everything the car can report: every standard reading, the car's own self-test results (catalyst, EVAP, O2 sensors, misfire counts on newer cars), vehicle info, Toyota extended data, and Mazda engine/transmission data. The report uploads to your server; download it from the dashboard's Garage page. The VIN is never included.
+
 ## v0.2.1
 
 - **What's new**: the app shows these release notes once after each update, and keeps the full list under Settings → About.

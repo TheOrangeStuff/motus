@@ -297,7 +297,7 @@ fun CodesScreen(app: MotusApp, modifier: Modifier) {
     val connected = st.status == Status.STANDBY || st.status == Status.DRIVING
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(screenPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Spacer(Modifier.height(8.dp))
-        Text("Trouble codes", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Codes & scan", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         if (!connected) Text("Connect on the Drive tab to read codes. The key needs to be on.", color = Muted)
         st.busy?.let { Text(it, color = Warm) }
         st.message?.takeIf { it.contains("Codes", true) }?.let { Text(it, color = Good) }
@@ -320,6 +320,11 @@ fun CodesScreen(app: MotusApp, modifier: Modifier) {
                 }
             }
             Text("Read " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(c.readAt)), color = Muted, fontSize = 12.sp)
+        }
+        Section("Scan this car") {
+            Text("Asks the car everything it can report (about a minute, read-only) and uploads the answers to your server, so new readings can be added for this car. Best parked with the engine idling. Live recording pauses while it runs. The VIN is left out.", color = Muted, fontSize = 13.sp)
+            OutlinedButton(enabled = connected && st.busy == null, onClick = { Drive.request(DriveRequest.Scan) }) { Text("Scan this car") }
+            st.scanSummary?.let { Text(it, color = Good, fontSize = 13.sp) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = connected && st.busy == null, onClick = { Drive.request(DriveRequest.ReadCodes) }) { Text("Read codes") }

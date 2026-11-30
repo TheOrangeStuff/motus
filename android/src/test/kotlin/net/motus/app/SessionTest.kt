@@ -24,4 +24,14 @@ class SessionTest {
         assertTrue(s.codes().stored.isEmpty())
         assertEquals(12.4, s.battery()!!, 0.01)
     }
+
+    @Test fun scanIsReadOnlyAndFindsPids() = runBlocking {
+        val s = ObdSession(DemoLink()); s.init()
+        val entries = net.motus.app.obd.Scanner(s).run { }
+        val cmds = entries.map { it.cmd }
+        assertTrue("010C" in cmds && "0114" in cmds && "0600" in cmds && "0900" in cmds && "2100" in cmds)
+        // Only reading services: 01 05 06 09 21 22 (and AT adapter commands).
+        assertTrue(cmds.all { it.startsWith("AT") || it.take(2) in setOf("01", "05", "06", "09", "21", "22") })
+        assertTrue(cmds.none { it == "0902" && entries.first { e -> e.cmd == it }.reply != "(VIN withheld)" })
+    }
 }

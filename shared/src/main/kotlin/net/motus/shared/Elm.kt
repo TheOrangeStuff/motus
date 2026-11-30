@@ -72,6 +72,21 @@ object Elm {
         return out
     }
 
+    /**
+     * "Which of the next 32 are supported" bitmap for any service (01, 06, 09, 21...).
+     * ISO/KWP mode 09 replies carry a message-count byte before the bitmap.
+     */
+    fun supportedBitsFor(raw: String, service: Int, base: Int, isCan: Boolean): Set<Int> {
+        val f = frames(raw).firstOrNull { it.size >= 6 && it[0] == service + 0x40 && it[1] == base } ?: return emptySet()
+        val start = if (!isCan && service == 0x09 && f.size >= 7) 3 else 2
+        val out = mutableSetOf<Int>()
+        for (i in 0 until 32) {
+            val byte = f.getOrNull(start + i / 8) ?: break
+            if (byte and (0x80 shr (i % 8)) != 0) out += base + i + 1
+        }
+        return out
+    }
+
     fun dtcName(a: Int, b: Int): String {
         val letter = "PCBU"[a shr 6]
         val d2 = (a shr 4) and 0x3

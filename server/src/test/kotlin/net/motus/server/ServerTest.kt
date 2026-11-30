@@ -55,6 +55,14 @@ class ServerTest {
         assertTrue(series.isNotEmpty())
         assertTrue(c.get("/api/trips/trip-1/samples") { auth() }.body<Map<String, List<List<Double>>>>().isEmpty())
 
+        // Scan upload: the server drops VIN replies even if an app sends one.
+        c.post("/api/vehicles/${v.id}/scans") { auth(); setBody(ScanReport(v.id, 5_000, "ISO 9141-2", false, true, "t",
+            listOf(ScanEntry("mode01", "010C", reply = "41 0C 0B 20"), ScanEntry("mode09", "0902", reply = "49 02 01 31 4E 58"), ScanEntry("mode06", "0601", reply = "NO DATA")))) }
+        val scans = c.get("/api/vehicles/${v.id}/scans") { auth() }.body<List<ScanInfo>>()
+        assertEquals(1, scans.size); assertEquals(1, scans[0].answered); assertEquals(3, scans[0].queries)
+        val rep = c.get("/api/scans/${scans[0].id}") { auth() }.body<ScanReport>()
+        assertEquals("(VIN withheld)", rep.entries.first { it.cmd == "0902" }.reply)
+
         c.post("/api/users") { auth(); setBody(NewUser("driver2", "hunter22", "Second driver")) }
         val l2 = c.post("/api/auth/login") { contentType(ContentType.Application.Json); setBody(LoginRequest("driver2", "hunter22")) }.body<LoginResponse>()
         assertEquals(HttpStatusCode.Forbidden, c.get("/api/users") { bearerAuth(l2.token) }.status)

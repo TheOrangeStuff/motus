@@ -51,12 +51,14 @@ data class DriveState(
     val codes: Codes? = null,
     val busy: String? = null,
     val pollHz: Double = 0.0,
+    val scanSummary: String? = null,
 )
 
 /** Requests from the UI that need the adapter, run between polling cycles. */
 sealed interface DriveRequest {
     data object ReadCodes : DriveRequest
     data object ClearCodes : DriveRequest
+    data object Scan : DriveRequest
 }
 
 object Drive {
@@ -280,6 +282,21 @@ class DriveService : LifecycleService() {
                 val r = Drive.requests.tryReceive().getOrNull() ?: return
                 when (r) {
                     DriveRequest.ReadCodes -> checkCodes(session, vehicleId, logChanges = true)
+                    DriveRequest.Scan -> {
+                        set { it.copy(busy = "Scanning…", scanSummary = null) }
+                        try {
+                            val running = (Drive.state.value.latest["rpm"] ?: 0.0) >= 400
+                            val entries = Scanner(session).run { step -> set { it.copy(busy = "Scanning: $step…") } }
+                            app.uploader.scan(ScanReport(vehicleId, System.currentTimeMillis(), session.protocol, session.isCan, running, BuildConfig.VERSION_NAME, entries))
+                            val answered = entries.count { e -> !e.reply.startsWith("(") && Elm.errorOf(e.reply.replace(" | ", "\r")) == null && !e.cmd.startsWith("AT") }
+                            val bySection = entries.filter { !it.cmd.startsWith("AT") }.groupBy { it.section }
+                                .mapValues { (_, l) -> l.count { e -> !e.reply.startsWith("(") && Elm.errorOf(e.reply.replace(" | ", "\r")) == null } }
+                            set { it.copy(scanSummary = "Done: the car answered $answered of ${entries.count { !it.cmd.startsWith("AT") }} questions " +
+                                "(standard ${bySection["mode01"] ?: 0}, self-tests ${bySection["mode06"] ?: 0}, info ${bySection["mode09"] ?: 0}, " +
+                                "Toyota ${bySection["mode21"] ?: 0}, Mazda/other ${bySection["mode22"] ?: 0}). The report is uploading to your server.") }
+                        } catch (e: Exception) { set { it.copy(error = "Scan failed: ${e.message}") } }
+                        finally { set { it.copy(busy = null) } }
+                    }
                     DriveRequest.ClearCodes -> {
                         set { it.copy(busy = "Clearing codes…") }
                         try {

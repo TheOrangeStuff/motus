@@ -61,6 +61,7 @@ class Uploader(private val queue: Queue, private val api: Api, private val prefs
     fun startTrip(s: TripStart) = enqueue("trip", "/api/trips", MotusJson.encodeToString(TripStart.serializer(), s), s.id)
     fun data(b: DataBatch) = enqueue("data", "/api/data", MotusJson.encodeToString(DataBatch.serializer(), b), b.tripId)
     fun event(e: EventDto) = enqueue("event", "/api/events", MotusJson.encodeToString(EventDto.serializer(), e))
+    fun scan(r: ScanReport) = enqueue("scan", "/api/vehicles/${r.vehicleId}/scans", MotusJson.encodeToString(ScanReport.serializer(), r))
     fun vehicleUpdate(v: VehicleDto) = enqueue("vehicle", "/api/vehicles/${v.id}", MotusJson.encodeToString(VehicleDto.serializer(), v))
 
     private fun enqueue(kind: String, path: String, body: String, trip: String? = null) {

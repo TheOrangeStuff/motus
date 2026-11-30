@@ -270,6 +270,25 @@ fun Application.motus(db: Db, cfg: Config) {
                     call.respond(rows.map { it.toList() })
                 }
 
+                // ----- "Scan this car" reports -----
+                post("/vehicles/{id}/scans") {
+                    val r = call.receive<ScanReport>()
+                    val vid = call.parameters["id"]!!.toLong()
+                    if (r.vehicleId != vid) throw HttpError(HttpStatusCode.BadRequest, "vehicle mismatch")
+                    db.vehicle(vid) ?: throw HttpError(HttpStatusCode.NotFound, "no such vehicle")
+                    // Belt and braces: never keep a VIN reply even if an old app sent one.
+                    val clean = r.copy(entries = r.entries.map { e -> if (e.cmd.uppercase().let { it == "0902" || it == "22F190" }) e.copy(reply = "(VIN withheld)") else e })
+                    val asked = clean.entries.filter { !it.cmd.startsWith("AT") }
+                    val answered = asked.count { e -> !e.reply.startsWith("(") && Elm.errorOf(e.reply.replace(" | ", "\r")) == null }
+                    db.saveScan(clean, call.user().dto.id, asked.size, answered)
+                    call.respond(Ok())
+                }
+                get("/vehicles/{id}/scans") { call.respond(db.scans(call.parameters["id"]!!.toLong())) }
+                get("/scans/{id}") {
+                    val json = db.scanReport(call.parameters["id"]!!.toLong()) ?: throw HttpError(HttpStatusCode.NotFound, "no such scan")
+                    call.respondText(json, ContentType.Application.Json)
+                }
+
                 // ----- Claude summaries -----
                 get("/vehicles/{id}/insights") {
                     call.respond(db.insights(call.parameters["id"]!!.toLong(), call.request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 200) ?: 50))
