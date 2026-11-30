@@ -106,6 +106,10 @@ class DemoLink : Link {
             c == "03" -> if (cleared) "43 00 00 00 00 00 00" else "43 01 71 04 20 04 41\r43 04 42 04 46 00 00"
             c == "04" -> { cleared = true; "44" }
             c.length == 4 && c.startsWith("01") -> pid(c.substring(2).toInt(16)) ?: "NO DATA"
+            c == "020200" -> if (cleared) "42 02 00 00 00" else "42 02 00 01 71"
+            c.length == 6 && c.startsWith("02") && !cleared -> when (c.substring(2, 4)) {
+                "0C" -> "42 0C 00 0B B8"; "0D" -> "42 0D 00 2D"; "05" -> "42 05 00 7B"; "07" -> "42 07 00 99"; "06" -> "42 06 00 8C"; else -> "NO DATA"
+            }
             else -> "NO DATA"
         }
         return "$reply\r\r>"

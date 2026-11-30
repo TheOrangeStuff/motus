@@ -42,6 +42,8 @@ data class DriveState(
     val vehicleId: Long = -1,
     val vehicleName: String = "",
     val protocol: String = "",
+    /** "6"/"A6" etc. from ATDPN; CAN cars can try clearing single codes. */
+    val protocolNumber: String = "",
     val vin: String? = null,
     val tripId: String? = null,
     val tripStartedAt: Long? = null,
@@ -52,12 +54,17 @@ data class DriveState(
     val busy: String? = null,
     val pollHz: Double = 0.0,
     val scanSummary: String? = null,
+    /** Set when the car refused to clear single codes, so the UI can offer clearing everything. */
+    val clearOffer: ClearOffer? = null,
 )
+
+data class ClearOffer(val codes: List<String>, val reason: String)
 
 /** Requests from the UI that need the adapter, run between polling cycles. */
 sealed interface DriveRequest {
     data object ReadCodes : DriveRequest
-    data object ClearCodes : DriveRequest
+    /** Clear [codes] one by one where the car allows it, or everything when [all]. */
+    data class ClearCodes(val codes: List<String>, val all: Boolean) : DriveRequest
     data object Scan : DriveRequest
 }
 
@@ -77,6 +84,8 @@ object Drive {
     }
 
     fun request(r: DriveRequest) { requests.trySend(r) }
+
+    fun dismissClearOffer() { _state.update { it.copy(clearOffer = null) } }
 }
 
 class DriveService : LifecycleService() {
@@ -148,7 +157,7 @@ class DriveService : LifecycleService() {
             session.init()
 
             val vehicle = resolveVehicle(session, adapter, chosenVehicle)
-            set { it.copy(status = Status.STANDBY, message = null, protocol = session.protocol, vin = session.vin,
+            set { it.copy(status = Status.STANDBY, message = null, protocol = session.protocol, protocolNumber = if (session.isCan) "6" else "3", vin = session.vin,
                 vehicleId = vehicle?.id ?: -1, vehicleName = vehicle?.name ?: "Unknown vehicle") }
             if (vehicle == null) throw ObdException("Pick or add a vehicle first.")
             notifyStatus("Connected to ${vehicle.name} · waiting for the engine", force = true)
@@ -187,25 +196,114 @@ class DriveService : LifecycleService() {
         return updated
     }
 
-    private suspend fun checkCodes(session: ObdSession, vehicleId: Long, logChanges: Boolean) {
+    private fun strings(l: List<String>) = JsonArray(l.map { JsonPrimitive(it) })
+
+    private fun event(vehicleId: Long, type: String, t: Long = System.currentTimeMillis(), data: kotlinx.serialization.json.JsonObject = buildJsonObject { }) =
+        app.uploader.event(EventDto(UUID.randomUUID().toString(), vehicleId, t = t, type = type, data = data))
+
+    /**
+     * Reads codes and keeps the log in step with them:
+     * - a "dtc" entry whenever the set of stored/pending codes changes;
+     * - "dtc_returned" when a code cleared with Mōtus comes back;
+     * - "ready" when every readiness monitor is complete again after a clear;
+     * - "codes_gone" when codes vanish without Mōtus clearing them.
+     */
+    private suspend fun checkCodes(session: ObdSession, vehicleId: Long, logChanges: Boolean): Codes? {
         set { it.copy(busy = "Reading trouble codes…") }
         try {
             val c = session.codes()
             set { it.copy(codes = c) }
+            if (!logChanges) return c
+            val prefs = app.prefs
+            val now = c.readAt
+            val present = (c.stored + c.pending).toSet()
+            val prevSig = prefs.lastDtcs(vehicleId)
             val sig = (c.stored.sorted() + listOf("|") + c.pending.sorted()).joinToString(",")
-            if (logChanges && app.prefs.lastDtcs(vehicleId) != sig) {
-                app.prefs.setLastDtcs(vehicleId, sig)
-                app.uploader.event(EventDto(UUID.randomUUID().toString(), vehicleId, t = c.readAt, type = EventTypes.DTC,
-                    data = buildJsonObject {
-                        put("stored", JsonArray(c.stored.map { JsonPrimitive(it) }))
-                        put("pending", JsonArray(c.pending.map { JsonPrimitive(it) }))
-                        put("permanent", JsonArray(c.permanent.map { JsonPrimitive(it) }))
-                        c.readiness?.let { put("mil", it.milOn) }
-                    }))
+            val prevCodes = prevSig?.split(",")?.filter { it.isNotBlank() && it != "|" }?.toSet().orEmpty()
+
+            // Codes that disappeared without Mōtus clearing them.
+            val vanished = prevCodes - present
+            if (vanished.isNotEmpty()) {
+                val incomplete = c.readiness?.monitors?.count { it.supported && !it.complete } ?: 0
+                event(vehicleId, EventTypes.CODES_GONE, now, buildJsonObject {
+                    put("codes", strings(vanished.sorted()))
+                    put("likely", if (incomplete >= 3 || (c.sinceClearKm ?: Double.MAX_VALUE) < 5) "cleared elsewhere (scan tool or battery disconnect)" else "erased by the car after the fault stopped")
+                })
             }
+            if (prevSig != sig) {
+                prefs.setLastDtcs(vehicleId, sig)
+                event(vehicleId, EventTypes.DTC, now, buildJsonObject {
+                    put("stored", strings(c.stored)); put("pending", strings(c.pending)); put("permanent", strings(c.permanent))
+                    c.readiness?.let { put("mil", it.milOn) }
+                    c.freeze?.let { f -> put("freezeFrame", buildJsonObject { f.code?.let { put("code", it) }; f.values.forEach { (k, v) -> put(k, v) } }) }
+                })
+            }
+            // Comeback watch for codes cleared with Mōtus.
+            val watched = prefs.clearedCodes(vehicleId)
+            for ((code, clearedAt) in watched.filterKeys { it in present }) {
+                event(vehicleId, EventTypes.DTC_RETURNED, now, buildJsonObject {
+                    put("code", code); put("clearedAt", clearedAt); put("days", (now - clearedAt) / 86_400_000.0)
+                })
+            }
+            if (watched.keys.any { it in present }) prefs.setClearedCodes(vehicleId, watched.filterKeys { it !in present })
+            // Inspection readiness after a clear.
+            val awaiting = prefs.awaitingReadySince(vehicleId)
+            val r = c.readiness
+            if (awaiting > 0 && r != null && r.monitors.filter { it.supported }.all { it.complete }) {
+                event(vehicleId, EventTypes.READY, now, buildJsonObject { put("days", (now - awaiting) / 86_400_000.0) })
+                prefs.setAwaitingReadySince(vehicleId, 0)
+            }
+            return c
         } catch (e: Exception) {
             set { it.copy(error = "Couldn't read codes: ${e.message}") }
+            return null
         } finally { set { it.copy(busy = null) } }
+    }
+
+    /**
+     * Clears [requested] codes (or everything when [all]); snapshots codes, freeze frame and
+     * readiness first, re-reads afterwards to see what really went, and logs the result.
+     */
+    private suspend fun clearCodes(session: ObdSession, vehicleId: Long, requested: List<String>, all: Boolean) {
+        set { it.copy(busy = "Saving the freeze frame and current codes…", clearOffer = null) }
+        val before = try { session.codes() } catch (e: Exception) { set { it.copy(error = "Couldn't read codes first: ${e.message}", busy = null) }; return }
+        val beforeCodes = (before.stored + before.pending).distinct()
+        var method = if (all) "all" else "selected"
+        try {
+            set { it.copy(busy = "Clearing…") }
+            if (all) session.clearCodes()
+            else {
+                val res = session.clearSelected(requested)
+                if (res.accepted.isEmpty()) {
+                    set { it.copy(busy = null, clearOffer = ClearOffer(requested, res.refused.values.firstOrNull() ?: "refused")) }
+                    return
+                }
+                if (res.refused.isNotEmpty()) method = "selected (partly refused)"
+            }
+        } catch (e: Exception) { set { it.copy(error = "Clearing failed: ${e.message}", busy = null) }; return }
+        delay(1500)
+        // Re-read with logging off; the clear itself is logged below with the full picture.
+        val after = checkCodes(session, vehicleId, logChanges = false)
+        val afterCodes = after?.let { (it.stored + it.pending).distinct() } ?: emptyList()
+        val cleared = beforeCodes.filter { it !in afterCodes }
+        val now = System.currentTimeMillis()
+        event(vehicleId, EventTypes.DTC_CLEARED, now, buildJsonObject {
+            put("requested", strings(if (all) beforeCodes else requested))
+            put("cleared", strings(cleared)); put("remaining", strings(afterCodes)); put("method", method)
+            put("permanent", strings(after?.permanent.orEmpty()))
+            before.freeze?.let { f -> put("freezeFrame", buildJsonObject { f.code?.let { put("code", it) }; f.values.forEach { (k, v) -> put(k, v) } }) }
+            before.readiness?.let { r -> put("monitorsIncompleteBefore", strings(r.monitors.filter { it.supported && !it.complete }.map { it.name })) }
+            after?.readiness?.let { r -> put("monitorsIncompleteAfter", strings(r.monitors.filter { it.supported && !it.complete }.map { it.name })) }
+        })
+        val prefs = app.prefs
+        prefs.setClearedCodes(vehicleId, prefs.clearedCodes(vehicleId) + cleared.associateWith { now })
+        if (after?.readiness?.monitors?.any { it.supported && !it.complete } == true) prefs.setAwaitingReadySince(vehicleId, now)
+        prefs.setLastDtcs(vehicleId, after?.let { (it.stored.sorted() + listOf("|") + it.pending.sorted()).joinToString(",") } ?: "")
+        set { it.copy(message = when {
+            cleared.isEmpty() -> "The car accepted the clear, but the codes are still there. The fault may still be active."
+            afterCodes.isEmpty() -> "Cleared ${cleared.joinToString(", ")}. Logged with the freeze frame."
+            else -> "Cleared ${cleared.joinToString(", ")}; still present: ${afterCodes.joinToString(", ")}."
+        }) }
     }
 
     @SuppressLint("MissingPermission")
@@ -297,17 +395,7 @@ class DriveService : LifecycleService() {
                         } catch (e: Exception) { set { it.copy(error = "Scan failed: ${e.message}") } }
                         finally { set { it.copy(busy = null) } }
                     }
-                    DriveRequest.ClearCodes -> {
-                        set { it.copy(busy = "Clearing codes…") }
-                        try {
-                            session.clearCodes()
-                            app.uploader.event(EventDto(UUID.randomUUID().toString(), vehicleId, t = System.currentTimeMillis(), type = EventTypes.DTC_CLEARED))
-                            set { it.copy(message = "Codes cleared") }
-                        } catch (e: Exception) { set { it.copy(error = "Clearing failed: ${e.message}") } }
-                        finally { set { it.copy(busy = null) } }
-                        delay(1500)
-                        checkCodes(session, vehicleId, logChanges = true)
-                    }
+                    is DriveRequest.ClearCodes -> clearCodes(session, vehicleId, r.codes, r.all)
                 }
             }
         }

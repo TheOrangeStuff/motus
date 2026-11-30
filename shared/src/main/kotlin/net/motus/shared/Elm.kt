@@ -114,6 +114,21 @@ object Elm {
         return out.toList()
     }
 
+    /** "P0171" -> the two J2012 bytes (0x01, 0x71). */
+    fun dtcBytes(code: String): Pair<Int, Int>? {
+        if (code.length != 5) return null
+        val letter = "PCBU".indexOf(code[0].uppercaseChar()); val d2 = code[1].digitToIntOrNull() ?: return null
+        val rest = code.substring(2).toIntOrNull(16) ?: return null
+        if (letter < 0 || d2 > 3) return null
+        return ((letter shl 6) or (d2 shl 4) or (rest shr 8)) to (rest and 0xFF)
+    }
+
+    /** Data bytes of a mode-02 (freeze frame) reply for [pid], frame 0: "42 pid 00 data...". */
+    fun mode02(raw: String, pid: Int): IntArray? {
+        val f = frames(raw).firstOrNull { it.size >= 4 && it[0] == 0x42 && it[1] == pid } ?: return null
+        return f.copyOfRange(3, f.size)
+    }
+
     /** VIN from a 09 02 reply (CAN multi-frame or ISO line-per-chunk), or null. */
     fun vin(raw: String): String? {
         val bytes = mutableListOf<Int>()

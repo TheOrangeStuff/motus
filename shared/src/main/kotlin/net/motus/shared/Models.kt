@@ -89,7 +89,10 @@ object EventTypes {
     const val MAINTENANCE = "maintenance" // data: kind (oil, tires, filter, ...), cost
     const val NOTE = "note"              // data: text
     const val DTC = "dtc"                // data: stored[], pending[], mil (bool)
-    const val DTC_CLEARED = "dtc_cleared"
+    const val DTC_CLEARED = "dtc_cleared"   // data: requested[], cleared[], remaining[], method, freezeFrame{}, monitorsIncomplete[]
+    const val DTC_RETURNED = "dtc_returned" // data: code, clearedAt, days
+    const val READY = "ready"               // data: days (since the last clear) — all readiness monitors complete again
+    const val CODES_GONE = "codes_gone"     // data: codes[], likely ("cleared elsewhere" | "erased by the car")
 }
 
 @Serializable

@@ -54,6 +54,7 @@ object Pids {
         PidDef(0x44, "cmdLambda", "Commanded λ", "λ", 2, Rate.MEDIUM, ::lambda),
         PidDef(0x46, "ambient", "Ambient temp", "°C", 1, Rate.SLOW, ::temp),
         PidDef(0x49, "pedal", "Accelerator pedal", "%", 1, Rate.MEDIUM, ::pct),
+        PidDef(0x4E, "timeClr", "Engine time since codes cleared", "min", 2, Rate.SLOW, ::ab),
         PidDef(0x5C, "oilTemp", "Oil temp", "°C", 1, Rate.SLOW, ::temp),
         PidDef(0x5E, "fuelRate", "Fuel rate", "L/h", 2, Rate.MEDIUM) { ab(it) / 20.0 },
         PidDef(0xA6, "odometer", "Odometer", "km", 4, Rate.SLOW) {

@@ -86,7 +86,10 @@ class Insights(private val db: Db, private val cfg: Config) {
             EventTypes.MAINTENANCE -> "maintenance: ${s("kind") ?: ""}${n("cost")?.let { " \$${f(it, 2)}" } ?: ""}"
             EventTypes.DTC -> "trouble codes read: stored ${l("stored").joinToString(",").ifBlank { "none" }}; pending ${l("pending").joinToString(",").ifBlank { "none" }}" +
                 (l("stored") + l("pending")).distinct().joinToString("") { "\n    $it = ${DtcInfo.describe(it)}" }
-            EventTypes.DTC_CLEARED -> "trouble codes cleared"
+            EventTypes.DTC_CLEARED -> "trouble codes cleared (${s("method") ?: "all"}): cleared ${l("cleared").joinToString(",").ifBlank { "none" }}; still present ${l("remaining").joinToString(",").ifBlank { "none" }}"
+            EventTypes.DTC_RETURNED -> "code ${s("code")} came back ${f(n("days"), 0)} days after being cleared"
+            EventTypes.READY -> "all readiness monitors complete again ${f(n("days"), 0)} days after clearing"
+            EventTypes.CODES_GONE -> "codes ${l("codes").joinToString(",")} no longer present (${s("likely") ?: "unknown"})"
             EventTypes.NOTE -> "note (text withheld)"
             else -> e.type
         }

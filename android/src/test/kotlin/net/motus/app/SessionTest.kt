@@ -34,4 +34,15 @@ class SessionTest {
         assertTrue(cmds.all { it.startsWith("AT") || it.take(2) in setOf("01", "05", "06", "09", "21", "22") })
         assertTrue(cmds.none { it == "0902" && entries.first { e -> e.cmd == it }.reply != "(VIN withheld)" })
     }
+
+    @Test fun freezeFrameAndSelectiveClearOnOldCar() = runBlocking {
+        val s = ObdSession(DemoLink()); s.init()
+        val c = s.codes()
+        assertEquals("P0171", c.freeze!!.code)
+        assertEquals(750.0, c.freeze!!.values["rpm"]!!, 0.1)
+        assertEquals(83.0, c.freeze!!.values["coolant"]!!, 0.1)
+        // ISO 9141 cars can't clear single codes: nothing is sent, every code is reported refused.
+        val r = s.clearSelected(listOf("P0171"))
+        assertTrue(r.accepted.isEmpty() && r.refused.keys == setOf("P0171"))
+    }
 }

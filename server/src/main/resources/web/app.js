@@ -363,8 +363,8 @@ async function trends() {
   view.append(h(`<h1>Trends · ${esc(v.name)}</h1>`));
   const [list, events] = await Promise.all([api(`/api/vehicles/${v.id}/trips?limit=5000`), api(`/api/vehicles/${v.id}/events`)]);
   const ts = list.filter(t => t.summary).sort((a, b) => a.startedAt - b.startedAt);
-  const markers = events.filter(e => ["repair", "maintenance", "dtc_cleared"].includes(e.type))
-    .map(e => ({ t: e.t, label: e.data.title || e.data.kind || (e.type === "dtc_cleared" ? "codes cleared" : e.type) }));
+  const markers = events.filter(e => ["repair", "maintenance", "dtc_cleared", "dtc_returned"].includes(e.type))
+    .map(e => ({ t: e.t, label: e.data.title || e.data.kind || (e.type === "dtc_cleared" ? "cleared " + (e.data.cleared || []).join(",") : e.type === "dtc_returned" ? e.data.code + " back" : e.type) }));
   if (!ts.length) { view.append(h(`<div class="empty">Trends appear after the first completed trip.</div>`)); }
   const x = ts.map(t => t.startedAt / 1000);
   const col = f => ts.map(t => { const r = f(t.summary); return r == null || isNaN(r) ? null : r; });
@@ -484,7 +484,13 @@ async function insights() {
 }
 
 // ---------- log ----------
-const EVENT_LABEL = { fillup: "Fill-up", repair: "Repair", maintenance: "Maintenance", note: "Note", dtc: "Trouble codes", dtc_cleared: "Codes cleared" };
+const EVENT_LABEL = { fillup: "Fill-up", repair: "Repair", maintenance: "Maintenance", note: "Note", dtc: "Trouble codes", dtc_cleared: "Codes cleared",
+  dtc_returned: "Code came back", ready: "Inspection ready", codes_gone: "Codes gone" };
+function freezeText(f) {
+  if (!f) return "";
+  const parts = Object.entries(f).filter(([k]) => k !== "code").map(([k, v]) => { const [val, u] = conv(META[k]?.[1] || "", v); return `${esc(label(k))} ${num(val, k === "rpm" || k === "speed" ? 0 : 1)}${esc(u)}`; });
+  return `<div class="small muted">Freeze frame${f.code ? " (" + esc(f.code) + ")" : ""}: ${parts.join(", ")}</div>`;
+}
 function describeEvent(e) {
   const d = e.data || {};
   const money = x => x == null ? "" : ` · $${(+x).toFixed(2)}`;
@@ -493,7 +499,12 @@ function describeEvent(e) {
     case "repair": return `${esc(d.title || "")}${money(d.cost)}${d.notes ? " — " + esc(d.notes) : ""}`;
     case "maintenance": return `${esc(d.kind || "")}${money(d.cost)}${d.notes ? " — " + esc(d.notes) : ""}`;
     case "note": return esc(d.text || "");
-    case "dtc": return [...(d.stored || []), ...(d.pending || []).map(c => c + " (pending)")].map(c => `<span class="badge bad">${esc(c)}</span>`).join("") || "No codes";
+    case "dtc": return ([...(d.stored || []), ...(d.pending || []).map(c => c + " (pending)")].map(c => `<span class="badge bad">${esc(c)}</span>`).join("") || "No codes") + freezeText(d.freezeFrame);
+    case "dtc_cleared": return `${(d.cleared || []).length ? "Cleared " + (d.cleared || []).map(c => `<span class="badge">${esc(c)}</span>`).join("") : "Clear attempted; nothing went"} <span class="muted">(${esc(d.method || "all")})</span>`
+      + ((d.remaining || []).length ? ` · still present: ${(d.remaining || []).map(c => `<span class="badge bad">${esc(c)}</span>`).join("")}` : "") + freezeText(d.freezeFrame);
+    case "dtc_returned": return `<span class="badge bad">${esc(d.code)}</span> came back ${num(d.days, 0)} day(s) after clearing`;
+    case "ready": return `All readiness monitors complete again, ${num(d.days, 0)} day(s) after clearing: ready for an emissions inspection`;
+    case "codes_gone": return `${(d.codes || []).map(c => `<span class="badge">${esc(c)}</span>`).join("")} no longer present (${esc(d.likely || "cleared elsewhere")})`;
     default: return esc(JSON.stringify(d));
   }
 }

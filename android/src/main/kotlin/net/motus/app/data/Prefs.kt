@@ -65,6 +65,16 @@ class Prefs(ctx: Context) {
     fun getString(k: String): String? = p.getString(k, null)
     fun putString(k: String, v: String) = p.edit().putString(k, v).apply()
 
+    /** Codes cleared with Mōtus that are being watched for a comeback: code -> cleared time. */
+    fun clearedCodes(vehicleId: Long): Map<String, Long> = p.getString("cleared_$vehicleId", "")!!
+        .split(",").mapNotNull { e -> e.split("@").takeIf { it.size == 2 }?.let { it[0] to (it[1].toLongOrNull() ?: 0L) } }.toMap()
+    fun setClearedCodes(vehicleId: Long, m: Map<String, Long>) =
+        p.edit().putString("cleared_$vehicleId", m.entries.joinToString(",") { "${it.key}@${it.value}" }).apply()
+
+    /** When codes were last cleared, while waiting for all readiness monitors to complete again (0 = not waiting). */
+    fun awaitingReadySince(vehicleId: Long): Long = p.getLong("ready_$vehicleId", 0)
+    fun setAwaitingReadySince(vehicleId: Long, t: Long) = p.edit().putLong("ready_$vehicleId", t).apply()
+
     fun signOut() = p.edit().remove("token").remove("user").apply()
 
     companion object {

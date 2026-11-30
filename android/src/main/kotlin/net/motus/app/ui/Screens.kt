@@ -290,30 +290,53 @@ private fun AddVehicleDialog(onDismiss: () -> Unit, onSave: (VehicleDto) -> Unit
 }
 
 // ---------------- Codes ----------------
+private enum class ClearAsk { SELECTED, ALL }
+
 @Composable
 fun CodesScreen(app: MotusApp, modifier: Modifier) {
     val st by Drive.state.collectAsState()
-    var confirmClear by remember { mutableStateOf(false) }
+    val us = app.prefs.usUnits
+    var ask by remember { mutableStateOf<ClearAsk?>(null) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
     val connected = st.status == Status.STANDBY || st.status == Status.DRIVING
+    val c = st.codes
+    val all = c?.let { (it.stored + it.pending).distinct() }.orEmpty()
+    LaunchedEffect(all) { selected = selected.intersect(all.toSet()) }
+    val canSelect = connected && st.busy == null && Elm.isCanProtocol(st.protocolNumber)
+
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(screenPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Spacer(Modifier.height(8.dp))
         Text("Codes & scan", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         if (!connected) Text("Connect on the Drive tab to read codes. The key needs to be on.", color = Muted)
         st.busy?.let { Text(it, color = Warm) }
-        st.message?.takeIf { it.contains("Codes", true) }?.let { Text(it, color = Good) }
-        val c = st.codes
+        st.message?.takeIf { it.contains("Cleared", true) || it.contains("clear", true) }?.let { Text(it, color = Good) }
         if (c != null) {
             c.readiness?.let { r ->
                 Section("Check-engine light") {
                     Text(if (r.milOn) "ON · ${r.dtcCount} code(s) reported" else "Off", color = if (r.milOn) Bad else Good, fontWeight = FontWeight.SemiBold)
+                    val since = listOfNotNull(
+                        c.sinceClearKm?.let { if (us) "%.0f mi".format(it * 0.621371) else "%.0f km".format(it) },
+                        c.sinceClearMin?.let { if (it >= 120) "%.0f h of engine time".format(it / 60) else "%.0f min of engine time".format(it) })
+                    if (since.isNotEmpty()) Text("Codes last cleared ${since.joinToString(" / ")} ago (from the car)", color = Muted, fontSize = 13.sp)
                 }
             }
-            CodeList("Stored", c.stored)
-            if (c.pending.isNotEmpty()) CodeList("Pending (seen once, not confirmed yet)", c.pending)
-            if (c.permanent.isNotEmpty()) CodeList("Permanent (clear only after the car re-tests)", c.permanent)
+            CodeList("Stored", c.stored, selected.takeIf { canSelect }) { code, on -> selected = if (on) selected + code else selected - code }
+            if (c.pending.isNotEmpty()) CodeList("Pending (seen once, not confirmed yet)", c.pending, selected.takeIf { canSelect }) { code, on -> selected = if (on) selected + code else selected - code }
+            if (c.permanent.isNotEmpty()) CodeList("Permanent (can't be cleared; they go away after the car re-tests)", c.permanent, null) { _, _ -> }
+            c.freeze?.let { f ->
+                Section("Freeze frame${f.code?.let { " (when $it was set)" } ?: ""}") {
+                    Text("The car's snapshot of conditions when the code set. Saved to your log before any clear.", color = Muted, fontSize = 12.sp)
+                    f.values.entries.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { (k, v) -> Tile(k, v, us, Modifier.weight(1f)) }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
             c.readiness?.let { r ->
                 Section("Readiness monitors") {
-                    Text("Emissions inspections need these complete. Clearing codes resets them.", color = Muted, fontSize = 12.sp)
+                    Text("Emissions inspections need these complete. Clearing codes resets them; Mōtus logs when they're all complete again.", color = Muted, fontSize = 12.sp)
                     r.monitors.filter { it.supported }.forEach { m ->
                         Row { Text(m.name, Modifier.weight(1f)); Text(if (m.complete) "Complete" else "Incomplete", color = if (m.complete) Good else Warm) }
                     }
@@ -321,29 +344,50 @@ fun CodesScreen(app: MotusApp, modifier: Modifier) {
             }
             Text("Read " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(c.readAt)), color = Muted, fontSize = 12.sp)
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = connected && st.busy == null, onClick = { Drive.request(DriveRequest.ReadCodes) }) { Text("Read codes") }
+            if (canSelect) OutlinedButton(enabled = selected.isNotEmpty(), onClick = { ask = ClearAsk.SELECTED }) { Text("Clear selected (${selected.size})", color = if (selected.isEmpty()) Muted else Bad) }
+            OutlinedButton(enabled = connected && st.busy == null && all.isNotEmpty(), onClick = { ask = ClearAsk.ALL }) { Text("Clear all", color = Bad) }
+        }
+        if (connected && c != null && all.isNotEmpty() && !Elm.isCanProtocol(st.protocolNumber))
+            Text("This car's diagnostics (pre-2008 style) can only clear every code at once.", color = Muted, fontSize = 12.sp)
         Section("Scan this car") {
             Text("Asks the car everything it can report (about a minute, read-only) and uploads the answers to your server, so new readings can be added for this car. Best parked with the engine idling. Live recording pauses while it runs. The VIN is left out.", color = Muted, fontSize = 13.sp)
             OutlinedButton(enabled = connected && st.busy == null, onClick = { Drive.request(DriveRequest.Scan) }) { Text("Scan this car") }
             st.scanSummary?.let { Text(it, color = Good, fontSize = 13.sp) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = connected && st.busy == null, onClick = { Drive.request(DriveRequest.ReadCodes) }) { Text("Read codes") }
-            OutlinedButton(enabled = connected && st.busy == null && c != null && (c.stored.isNotEmpty() || c.pending.isNotEmpty()),
-                onClick = { confirmClear = true }) { Text("Clear codes", color = Bad) }
-        }
+        Spacer(Modifier.height(12.dp))
     }
-    if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
-        title = { Text("Clear trouble codes?") },
-        text = { Text("This turns off the check-engine light and resets all readiness monitors, so the car will fail an emissions inspection until it has been driven enough to re-test (often a few days). If the problem is still there, the codes come back. The current codes are saved in your log first.") },
-        confirmButton = { TextButton(onClick = { confirmClear = false; Drive.request(DriveRequest.ClearCodes) }) { Text("Clear", color = Bad) } },
-        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } })
+
+    val sel = selected.sorted()
+    ask?.let { which ->
+        AlertDialog(onDismissRequest = { ask = null },
+            title = { Text(if (which == ClearAsk.ALL) "Clear all trouble codes?" else "Clear ${sel.joinToString(", ")}?") },
+            text = { Text((if (which == ClearAsk.ALL) "This turns off the check-engine light and resets the readiness monitors, so the car will fail an emissions inspection until it has been driven enough to re-test (often a few days). "
+                else "Mōtus asks the car to clear just these codes and then checks what actually went. Some cars only allow clearing everything; you'll be asked if that happens. ") +
+                "Before clearing, the current codes, the freeze frame and the monitor status are saved to your log. If a code comes back, that's logged too.") },
+            confirmButton = { TextButton(onClick = {
+                ask = null
+                Drive.request(if (which == ClearAsk.ALL) DriveRequest.ClearCodes(all, all = true) else DriveRequest.ClearCodes(sel, all = false))
+                selected = emptySet()
+            }) { Text("Clear", color = Bad) } },
+            dismissButton = { TextButton(onClick = { ask = null }) { Text("Cancel") } })
+    }
+    st.clearOffer?.let { offer ->
+        AlertDialog(onDismissRequest = { Drive.dismissClearOffer() },
+            title = { Text("The car won't clear single codes") },
+            text = { Text("It refused to clear ${offer.codes.joinToString(", ")} on its own (${offer.reason}). You can clear every code instead; the snapshot is still saved to your log first.") },
+            confirmButton = { TextButton(onClick = { Drive.dismissClearOffer(); Drive.request(DriveRequest.ClearCodes(all, all = true)) }) { Text("Clear all codes", color = Bad) } },
+            dismissButton = { TextButton(onClick = { Drive.dismissClearOffer() }) { Text("Keep them") } })
+    }
 }
 
 @Composable
-private fun CodeList(title: String, codes: List<String>) = Section(title) {
+private fun CodeList(title: String, codes: List<String>, selected: Set<String>?, onToggle: (String, Boolean) -> Unit) = Section(title) {
     if (codes.isEmpty()) Text("None", color = Good)
     codes.forEach { code ->
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selected != null) Checkbox(code in selected, { onToggle(code, it) })
             Text(code, fontWeight = FontWeight.Bold, color = Bad, modifier = Modifier.width(70.dp))
             Text(DtcInfo.describe(code), fontSize = 14.sp)
         }
@@ -435,7 +479,14 @@ private fun describe(e: EventDto, us: Boolean): String {
         EventTypes.MAINTENANCE -> listOfNotNull(s("kind"), num("cost")?.let { "$%.2f".format(it) }).joinToString(" · ")
         EventTypes.NOTE -> s("text") ?: ""
         EventTypes.DTC -> (list("stored") + list("pending").map { "$it (pending)" }).joinToString(", ").ifBlank { "No codes" }
-        EventTypes.DTC_CLEARED -> "Codes cleared"
+        EventTypes.DTC_CLEARED -> listOfNotNull(
+            list("cleared").takeIf { it.isNotEmpty() }?.let { "Cleared ${it.joinToString(", ")}" } ?: "Clear attempted, nothing went",
+            s("method")?.let { "($it)" },
+            list("remaining").takeIf { it.isNotEmpty() }?.let { "· still present: ${it.joinToString(", ")}" },
+            (d["freezeFrame"] as? JsonObject)?.let { "· freeze frame saved" }).joinToString(" ")
+        EventTypes.DTC_RETURNED -> "${s("code")} came back %.0f day(s) after clearing".format(num("days") ?: 0.0)
+        EventTypes.READY -> "All readiness monitors complete again, %.0f day(s) after clearing: ready for inspection".format(num("days") ?: 0.0)
+        EventTypes.CODES_GONE -> "${list("codes").joinToString(", ")} no longer present (${s("likely") ?: "cleared elsewhere"})"
         else -> d.toString()
     }
 }

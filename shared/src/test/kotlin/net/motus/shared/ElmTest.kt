@@ -65,4 +65,14 @@ class ElmTest {
         val sum = Metrics.summarize(s, emptyList(), 0, null)
         assertEquals(12.5, sum.restV); assertEquals(10.1, sum.crankMinV); assertEquals(14.1, sum.runV)
     }
+
+    @Test fun dtcBytesAndFreezeFrame() {
+        assertEquals(0x01 to 0x71, Elm.dtcBytes("P0171"))
+        assertEquals(0x44 to 0x20, Elm.dtcBytes("C0420"))
+        assertEquals("P0442", Elm.dtcBytes("P0442")!!.let { Elm.dtcName(it.first, it.second) })
+        assertEquals("U0100", Elm.dtcBytes("U0100")!!.let { Elm.dtcName(it.first, it.second) })
+        assertNull(Elm.dtcBytes("X123"))
+        assertEquals(listOf(0x0B, 0xB8), Elm.mode02("42 0C 00 0B B8\r>", 0x0C)!!.toList())
+        assertNull(Elm.mode02("NO DATA\r>", 0x0C))
+    }
 }

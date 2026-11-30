@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.0
+
+- **Clear selected codes**: tick the codes to clear. Newer (CAN) cars like the CX-30 are asked to clear just those; if the car refuses, you're offered "clear all" instead. Older cars like the 2004 Corolla can only clear everything at once, and the app says so.
+- **Every clear is logged** with what you asked to clear, what actually went, what's still there, the freeze frame and the readiness monitors, all saved before clearing.
+- **Freeze frame** on the Codes tab: the car's snapshot of RPM, speed, temperatures and fuel trims when the code set.
+- **Comeback watch**: if a cleared code returns, the log says how many days later.
+- **Inspection ready**: after a clear, the log notes when every readiness monitor is complete again.
+- **Codes gone**: if codes disappear without Mōtus (a shop, a battery disconnect, or the car erasing them), that's logged too.
+- Newer cars show distance and engine time since codes were last cleared, from the car's own counters.
+
 ## v0.3.0
 
 - **Scan this car** (Codes tab): about a minute of read-only questions to find everything the car can report: every standard reading, the car's own self-test results (catalyst, EVAP, O2 sensors, misfire counts on newer cars), vehicle info, Toyota extended data, and Mazda engine/transmission data. The report uploads to your server; download it from the dashboard's Garage page. The VIN is never included.
