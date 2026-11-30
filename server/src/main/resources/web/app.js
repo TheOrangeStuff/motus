@@ -142,7 +142,7 @@ $("#units").onclick = () => { state.us = !state.us; localStorage.setItem("motus.
 function unitsLabel() { $("#units").textContent = state.us ? "US units" : "Metric"; }
 unitsLabel();
 
-const routes = { login, live, trips, trip, trends, log, garage, account };
+const routes = { login, live, trips, trip, trends, insights, log, garage, account };
 
 async function route() {
   state.cleanup.forEach(f => { try { f(); } catch {} }); state.cleanup = [];
@@ -320,6 +320,22 @@ async function trip(id) {
     ["Cat switch ratio", num(s.catRatio, 2), ""],
   ];
   view.append(h(`<div class="panel tiles">${tiles.map(([k, val, u]) => `<div class="tile"><div class="k">${k}</div><div class="v">${val}<span class="u">${u}</span></div></div>`).join("")}</div>`));
+  const info = await api("/api/info");
+  const ins = h(`<div></div>`); view.append(ins);
+  const showInsight = async () => {
+    const got = await api(`/api/trips/${id}/insight`);
+    if (got.length) { ins.innerHTML = insightCard(got[0]); return; }
+    if (!info.claude || !t.summary) return;
+    ins.innerHTML = `<div class="panel row"><button data-ask>Summarize this drive with Claude</button><a href="#" data-prev class="small">preview what's sent</a><span class="err"></span></div><pre class="preview" hidden></pre>`;
+    $("[data-prev]", ins).onclick = async e => { e.preventDefault(); const pre = $(".preview", ins); pre.textContent = (await api(`/api/vehicles/${t.vehicleId}/insights/preview?trip=${id}`)).prompt; pre.hidden = false; };
+    $("[data-ask]", ins).onclick = async e => {
+      e.target.disabled = true; e.target.textContent = "Asking Claude…";
+      try { await api(`/api/trips/${id}/insight`, { method: "POST" }); await showInsight(); }
+      catch (err) { $(".err", ins).textContent = err.message; e.target.disabled = false; e.target.textContent = "Summarize this drive with Claude"; }
+    };
+  };
+  ins.onclick = async e => { const d = e.target.dataset?.delInsight; if (d) { e.preventDefault(); if (confirm("Delete this summary?")) { await api(`/api/insights/${d}`, { method: "DELETE" }); showInsight(); } } };
+  showInsight();
   if (gps.length) { const m = h(`<div class="panel"><div class="map"></div></div>`); view.append(m); map($(".map", m), gps); }
   if (!Object.keys(samples).length) {
     view.append(h(`<div class="empty">Detailed samples for this trip were rolled into long-term averages (older than the retention period). Its summary is kept above.</div>`));
@@ -400,6 +416,71 @@ async function trends() {
     });
   };
   anyBox.onchange = draw; $("[name=k]", anyBox).value = "ltft1"; draw();
+}
+
+// ---------- Claude insights ----------
+/** Tiny Markdown renderer for Claude's summaries: headings, bullets, bold, italics, code. Escapes everything first. */
+function md(src) {
+  const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|[^*])\*(?!\s)(.+?)\*/g, "$1<i>$2</i>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  let html = "", list = false;
+  for (const line of src.split("\n")) {
+    const l = line.trimEnd();
+    const bullet = l.match(/^\s*[-*•]\s+(.*)/);
+    if (bullet) { if (!list) { html += "<ul>"; list = true; } html += `<li>${inline(bullet[1])}</li>`; continue; }
+    if (list) { html += "</ul>"; list = false; }
+    const head = l.match(/^(#{1,4})\s+(.*)/);
+    if (head) html += `<h3>${inline(head[2])}</h3>`;
+    else if (l.trim()) html += `<p>${inline(l)}</p>`;
+  }
+  return html + (list ? "</ul>" : "");
+}
+const KIND_LABEL = { drive: "Drive", week: "Week", month: "Month" };
+function insightCard(i) {
+  const range = i.kind === "drive" ? fmtDate(i.periodStart) : i.kind === "month"
+    ? new Date(i.periodStart).toLocaleDateString([], { month: "long", year: "numeric" })
+    : `${fmtDay(i.periodStart)} – ${fmtDay(i.periodEnd - 1)}`;
+  return `<div class="panel"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${KIND_LABEL[i.kind] || esc(i.kind)} · ${range}</h3>
+    <span class="muted small">${esc(i.model)} · ${i.inputTokens + i.outputTokens} tokens · ${fmtDate(i.createdAt)}
+    ${i.tripId ? ` · <a href="#/trip/${esc(i.tripId)}">trip</a>` : ""} · <a href="#" data-del-insight="${i.id}">delete</a></span></div>
+    <div class="md">${md(i.text)}</div></div>`;
+}
+
+async function insights() {
+  if (needVehicle()) return;
+  const v = state.vehicles.find(x => x.id === state.vehicleId);
+  const info = await api("/api/info");
+  view.append(h(`<h1>Insights · ${esc(v.name)}</h1>`));
+  if (!info.claude) {
+    view.append(h(`<div class="panel"><h3>Claude summaries are off</h3><p class="help">Set <code>ANTHROPIC_API_KEY</code> on the server (Unraid template → "Anthropic API key") to get weekly and monthly summaries written by Claude. Only per-trip summary numbers are sent; never GPS, VIN, names or notes. You can preview exactly what would be sent below.</p></div>`));
+  } else {
+    view.append(h(`<p class="help">Written by ${esc(info.claudeModel)} from per-trip summary numbers only: no GPS, VIN, names or notes. ${[info.claudeWeekly && "Weekly", info.claudeMonthly && "monthly"].filter(Boolean).join(" and ") || "No"} summaries are made automatically after each period ends.</p>`));
+  }
+  const tools = h(`<div class="panel"><div class="row">
+    <label>Period<select name="kind"><option value="week_so_far">This week so far</option><option value="week">Last full week</option><option value="month">Last full month</option></select></label>
+    ${info.claude ? `<button data-gen>Summarize now</button>` : ""}<button class="ghost" data-preview>Preview what's sent</button><span class="err"></span></div>
+    <pre class="preview" hidden></pre></div>`);
+  view.append(tools);
+  const list = h(`<div></div>`); view.append(list);
+  const load = async () => {
+    const items = await api(`/api/vehicles/${v.id}/insights`);
+    list.innerHTML = items.length ? items.map(insightCard).join("") : `<div class="empty">No summaries yet.</div>`;
+  };
+  list.onclick = async e => {
+    const id = e.target.dataset?.delInsight; if (!id) return; e.preventDefault();
+    if (confirm("Delete this summary?")) { await api(`/api/insights/${id}`, { method: "DELETE" }); load(); }
+  };
+  $("[data-preview]", tools).onclick = async () => {
+    const pre = $(".preview", tools);
+    pre.textContent = (await api(`/api/vehicles/${v.id}/insights/preview?kind=${$("[name=kind]", tools).value}`)).prompt; pre.hidden = false;
+  };
+  const gen = $("[data-gen]", tools);
+  if (gen) gen.onclick = async () => {
+    gen.disabled = true; gen.textContent = "Asking Claude…"; $(".err", tools).textContent = "";
+    try { await api(`/api/vehicles/${v.id}/insights`, { method: "POST", body: { kind: $("[name=kind]", tools).value } }); await load(); }
+    catch (err) { $(".err", tools).textContent = err.message; }
+    finally { gen.disabled = false; gen.textContent = "Summarize now"; }
+  };
+  await load();
 }
 
 // ---------- log ----------

@@ -41,6 +41,14 @@ data class Config(
     val adminUser: String? = env("MOTUS_ADMIN_USER"),
     val adminPassword: String? = env("MOTUS_ADMIN_PASSWORD"),
     val rawRetentionDays: Int = env("MOTUS_RAW_RETENTION_DAYS")?.toIntOrNull() ?: 90,
+    /** "us" (mi, mph, °F, mpg) or "metric": the units Claude writes summaries in. */
+    val units: String = env("MOTUS_UNITS") ?: "us",
+    val anthropicKey: String? = env("ANTHROPIC_API_KEY"),
+    val claudeModel: String = env("MOTUS_CLAUDE_MODEL") ?: "claude-opus-5-5",
+    val claudeEffort: String = env("MOTUS_CLAUDE_EFFORT") ?: "medium",
+    val claudeDailyLimit: Int = env("MOTUS_CLAUDE_DAILY_LIMIT")?.toIntOrNull() ?: 20,
+    val claudeWeekly: Boolean = env("MOTUS_CLAUDE_WEEKLY")?.lowercase() != "false",
+    val claudeMonthly: Boolean = env("MOTUS_CLAUDE_MONTHLY")?.lowercase() != "false",
 ) {
     companion object { fun env(k: String): String? = System.getenv(k)?.takeIf { it.isNotBlank() } }
 }
@@ -48,7 +56,9 @@ data class Config(
 class HttpError(val status: HttpStatusCode, message: String) : Exception(message)
 
 @Serializable data class ErrorBody(val error: String)
-@Serializable data class Info(val name: String, val version: String, val rawRetentionDays: Int)
+@Serializable data class Info(val name: String, val version: String, val rawRetentionDays: Int, val claude: Boolean = false, val claudeModel: String? = null, val claudeWeekly: Boolean = false, val claudeMonthly: Boolean = false)
+@Serializable data class InsightRequest(val kind: String)
+@Serializable data class PromptPreview(val prompt: String)
 @Serializable data class LiveTrip(val trip: TripDto, val latest: List<Sample>, val gps: GpsPoint?)
 @Serializable data class Ok(val ok: Boolean = true, val duplicate: Boolean = false)
 
@@ -89,6 +99,8 @@ fun bootstrapAdmin(db: Db, cfg: Config) {
 fun Application.motus(db: Db, cfg: Config) {
     val live = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val limiter = LoginLimiter()
+    val insights = Insights(db, cfg)
+    if (insights.enabled) mlog.info("Claude summaries on: ${cfg.claudeModel}, effort ${cfg.claudeEffort}, max ${cfg.claudeDailyLimit}/day")
 
     install(XForwardedHeaders) // behind Nginx Proxy Manager
     install(Compression) { gzip { minimumSize(1024) } }
@@ -122,6 +134,7 @@ fun Application.motus(db: Db, cfg: Config) {
                 if (now - lastRollup > 3_600_000) {
                     val n = db.rollUp(now - cfg.rawRetentionDays * 86_400_000L)
                     if (n > 0) mlog.info("Rolled up $n trips older than ${cfg.rawRetentionDays} days")
+                    insights.scheduled()
                     lastRollup = now
                 }
             }.onFailure { mlog.error("Background job failed", it) }
@@ -130,7 +143,7 @@ fun Application.motus(db: Db, cfg: Config) {
     }
 
     routing {
-        get("/api/info") { call.respond(Info("Mōtus", version, cfg.rawRetentionDays)) }
+        get("/api/info") { call.respond(Info("Mōtus", version, cfg.rawRetentionDays, insights.enabled, if (insights.enabled) cfg.claudeModel else null, cfg.claudeWeekly, cfg.claudeMonthly)) }
 
         post("/api/auth/login") {
             val ip = call.request.origin.remoteAddress
@@ -256,6 +269,55 @@ fun Application.motus(db: Db, cfg: Config) {
                         p["to"]?.toLongOrNull() ?: System.currentTimeMillis(), p["bucket"]?.toLongOrNull() ?: 3_600_000)
                     call.respond(rows.map { it.toList() })
                 }
+
+                // ----- Claude summaries -----
+                get("/vehicles/{id}/insights") {
+                    call.respond(db.insights(call.parameters["id"]!!.toLong(), call.request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, 200) ?: 50))
+                }
+                fun period(kind: String): Pair<Long, Long> = when (kind) {
+                    "week" -> insights.lastCompletedWeek()
+                    "month" -> insights.lastCompletedMonth()
+                    "week_so_far" -> insights.currentWeekSoFar()
+                    else -> throw HttpError(HttpStatusCode.BadRequest, "kind must be week, month or week_so_far")
+                }
+                // Exactly what would be sent to Claude, so it can be checked for anything private.
+                get("/vehicles/{id}/insights/preview") {
+                    val v = db.vehicle(call.parameters["id"]!!.toLong()) ?: throw HttpError(HttpStatusCode.NotFound, "no such vehicle")
+                    val trip = call.request.queryParameters["trip"]
+                    val kind = call.request.queryParameters["kind"] ?: "week"
+                    val p = if (trip != null) {
+                        val t = db.trip(trip) ?: throw HttpError(HttpStatusCode.NotFound, "no such trip")
+                        insights.prompt(v, "drive", t.startedAt, (t.endedAt ?: t.startedAt) + 1, trip)
+                    } else period(kind).let { (f, t) -> insights.prompt(v, kind, f, t) }
+                    call.respond(PromptPreview(p))
+                }
+                post("/vehicles/{id}/insights") {
+                    if (!insights.enabled) throw HttpError(HttpStatusCode.ServiceUnavailable, "Claude summaries are off: set ANTHROPIC_API_KEY on the server")
+                    val v = db.vehicle(call.parameters["id"]!!.toLong()) ?: throw HttpError(HttpStatusCode.NotFound, "no such vehicle")
+                    val kind = call.receive<InsightRequest>().kind
+                    val (from, to) = period(kind)
+                    val result = withContext(Dispatchers.IO) {
+                        try { insights.generate(v, if (kind == "week_so_far") "week" else kind, from, to) }
+                        catch (e: Insights.LimitReached) { throw HttpError(HttpStatusCode.TooManyRequests, e.message!!) }
+                    }
+                    call.respond(result)
+                }
+                post("/trips/{id}/insight") {
+                    if (!insights.enabled) throw HttpError(HttpStatusCode.ServiceUnavailable, "Claude summaries are off: set ANTHROPIC_API_KEY on the server")
+                    val t = db.trip(call.parameters["id"]!!) ?: throw HttpError(HttpStatusCode.NotFound, "no such trip")
+                    if (t.summary == null) throw HttpError(HttpStatusCode.Conflict, "this trip is still being processed")
+                    db.insightForTrip(t.id)?.let { return@post call.respond(it) }
+                    val v = db.vehicle(t.vehicleId) ?: throw HttpError(HttpStatusCode.NotFound, "no such vehicle")
+                    val result = withContext(Dispatchers.IO) {
+                        try { insights.generate(v, "drive", t.startedAt, (t.endedAt ?: t.startedAt) + 1, t.id) }
+                        catch (e: Insights.LimitReached) { throw HttpError(HttpStatusCode.TooManyRequests, e.message!!) }
+                    }
+                    call.respond(result)
+                }
+                get("/trips/{id}/insight") {
+                    call.respond(listOfNotNull(db.insightForTrip(call.parameters["id"]!!)))
+                }
+                delete("/insights/{id}") { db.deleteInsight(call.parameters["id"]!!.toLong()); call.respond(Ok()) }
 
                 // ----- events: fill-ups, repairs, maintenance, notes, codes -----
                 get("/vehicles/{id}/events") {

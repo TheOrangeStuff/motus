@@ -47,3 +47,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color:
 .help { color: var(--muted); font-size: 13px; margin: -4px 0 10px; }
 .u-legend { font-size: 12px; } .uplot { font-family: inherit; }
 .leaflet-container { background: #1b2330; }
+.md h1, .md h2, .md h3 { font-size: 15px; margin: 12px 0 6px; color: var(--text); }
+.md p { margin: 6px 0; } .md ul { margin: 6px 0; padding-left: 20px; } .md li { margin: 3px 0; }
+.md code { background: var(--panel2); padding: 1px 5px; border-radius: 5px; }
+pre.preview { white-space: pre-wrap; background: var(--panel2); padding: 12px; border-radius: 8px; font-size: 12px; max-height: 420px; overflow: auto; }

@@ -31,6 +31,14 @@ Trouble codes are read on every connect; a log entry is added whenever they chan
 
 **Backups:** everything lives in `/mnt/user/appdata/motus/motus.db` (SQLite). Back up the folder with the container stopped, or use `sqlite3 motus.db ".backup copy.db"` while it runs.
 
+### Claude summaries (optional)
+
+Set `ANTHROPIC_API_KEY` and the server writes a plain-English summary of each vehicle's **week** (after Sunday) and **month** (after the 1st), and of any **single drive** on request (button on the trip page). They appear on the dashboard's **Insights** page.
+
+Only per-trip summary numbers are sent: distance, duration, estimated economy, battery voltages, fuel trims, warm-up time, catalyst ratio, plus fill-ups, repairs, maintenance and trouble codes. **Never sent:** GPS, VIN, adapter MAC, the vehicle's nickname, driver names (they become "Driver 1", "Driver 2"), free-text notes, fuel station names, or exact times (only the hour of day). The **Preview what's sent** button shows the exact text.
+
+A week is typically 1–2 k input tokens and a few hundred output tokens, so a household with two cars costs cents per month. `MOTUS_CLAUDE_DAILY_LIMIT` caps requests per 24 hours.
+
 ### Settings (environment variables)
 
 | Variable | Default | Meaning |
@@ -39,6 +47,12 @@ Trouble codes are read on every connect; a log entry is added whenever they chan
 | `MOTUS_RAW_RETENTION_DAYS` | `90` | Full-detail samples kept this long, then rolled into per-minute averages |
 | `MOTUS_DATA_DIR` | `/data` | Database location |
 | `MOTUS_PORT` | `8080` | HTTP port |
+| `ANTHROPIC_API_KEY` | unset | Turns on Claude summaries |
+| `MOTUS_CLAUDE_MODEL` / `MOTUS_CLAUDE_EFFORT` | `claude-opus-5-5` / `medium` | Model and effort for summaries |
+| `MOTUS_CLAUDE_DAILY_LIMIT` | `20` | Max summaries requested per 24 h |
+| `MOTUS_CLAUDE_WEEKLY` / `MOTUS_CLAUDE_MONTHLY` | `true` | Automatic summaries |
+| `MOTUS_UNITS` | `us` | Units in summaries (`us` or `metric`) |
+| `TZ` | container default | Where weeks/months start |
 
 ## App
 

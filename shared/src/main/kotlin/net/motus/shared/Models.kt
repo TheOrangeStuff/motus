@@ -144,3 +144,19 @@ data class LiveMessage(
     val samples: List<Sample> = emptyList(),
     val gps: List<GpsPoint> = emptyList(),
 )
+
+/** A Claude-written summary of a drive, a week or a month. */
+@Serializable
+data class InsightDto(
+    val id: Long = 0,
+    val vehicleId: Long,
+    val kind: String, // "drive", "week", "month"
+    val periodStart: Long,
+    val periodEnd: Long,
+    val tripId: String? = null,
+    val model: String,
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val text: String,
+    val createdAt: Long = 0,
+)

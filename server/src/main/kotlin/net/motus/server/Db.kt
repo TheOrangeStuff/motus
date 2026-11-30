@@ -72,6 +72,15 @@ class Db(dataDir: File) {
             s.executeUpdate("CREATE INDEX events_vehicle ON events(vehicle_id, t)")
             s.executeUpdate("PRAGMA user_version=1")
         }
+        if (version < 2) createStatement().use { s ->
+            s.executeUpdate("""CREATE TABLE insights(
+                id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, period_start INTEGER NOT NULL, period_end INTEGER NOT NULL, trip_id TEXT,
+                model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+                text TEXT NOT NULL, created_at INTEGER NOT NULL)""")
+            s.executeUpdate("CREATE UNIQUE INDEX insights_period ON insights(vehicle_id, kind, period_start)")
+            s.executeUpdate("PRAGMA user_version=2")
+        }
     }
 
     // ---------- helpers ----------
@@ -333,6 +342,37 @@ class Db(dataDir: File) {
     }
 
     fun deleteEvent(id: String) = q { exec("DELETE FROM events WHERE id=?", id) }
+
+    // ---------- Claude insights ----------
+    private fun insight(rs: ResultSet) = InsightDto(
+        id = rs.getLong("id"), vehicleId = rs.getLong("vehicle_id"), kind = rs.getString("kind"),
+        periodStart = rs.getLong("period_start"), periodEnd = rs.getLong("period_end"), tripId = rs.getString("trip_id"),
+        model = rs.getString("model"), inputTokens = rs.getLong("input_tokens"), outputTokens = rs.getLong("output_tokens"),
+        text = rs.getString("text"), createdAt = rs.getLong("created_at"),
+    )
+
+    fun insights(vehicleId: Long, limit: Int): List<InsightDto> = q {
+        list("SELECT * FROM insights WHERE vehicle_id=? ORDER BY period_start DESC, created_at DESC LIMIT ?", vehicleId, limit, map = ::insight)
+    }
+
+    fun insightFor(vehicleId: Long, kind: String, periodStart: Long): InsightDto? = q {
+        one("SELECT * FROM insights WHERE vehicle_id=? AND kind=? AND period_start=?", vehicleId, kind, periodStart, map = ::insight)
+    }
+
+    fun insightForTrip(tripId: String): InsightDto? = q { one("SELECT * FROM insights WHERE kind='drive' AND trip_id=?", tripId, map = ::insight) }
+
+    fun saveInsight(i: InsightDto): InsightDto = q {
+        exec("""INSERT INTO insights(vehicle_id, kind, period_start, period_end, trip_id, model, input_tokens, output_tokens, text, created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(vehicle_id, kind, period_start) DO UPDATE SET period_end=excluded.period_end,
+            model=excluded.model, input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens, text=excluded.text,
+            created_at=excluded.created_at""",
+            i.vehicleId, i.kind, i.periodStart, i.periodEnd, i.tripId, i.model, i.inputTokens, i.outputTokens, i.text, now())
+        one("SELECT * FROM insights WHERE vehicle_id=? AND kind=? AND period_start=?", i.vehicleId, i.kind, i.periodStart, map = ::insight)!!
+    }
+
+    fun insightsSince(t: Long): Int = q { one("SELECT COUNT(*) c FROM insights WHERE created_at > ?", t) { it.getInt("c") } ?: 0 }
+
+    fun deleteInsight(id: Long) = q { exec("DELETE FROM insights WHERE id=?", id) }
 
     fun close() = conn.close()
 }

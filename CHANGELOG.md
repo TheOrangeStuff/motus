@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.0
+
+- **Claude summaries** (server, optional): set `ANTHROPIC_API_KEY` to get weekly and monthly summaries per vehicle, plus single-drive summaries on request. New **Insights** page and a "Summarize this drive" button on trip pages. Only per-trip summary numbers are sent (no GPS, VIN, MAC, names, notes or station names); "Preview what's sent" shows the exact text. Daily request cap, model/effort settings.
+- Unraid template: Anthropic API key, units, time zone and summary settings.
+
 ## v0.1.2
 
 - Appearance settings: **Wallpaper colours** (Material You dynamic colour, Android 12+) and **Pure black background** (OLED black). They can be combined.
