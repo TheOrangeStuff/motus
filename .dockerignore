@@ -1,0 +1,7 @@
+android
+**/build
+.gradle
+.kotlin
+local.properties
+.git
+unraid

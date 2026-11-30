@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>motus</Name>
+  <Repository>ghcr.io/theorangestuff/motus-server:latest</Repository>
+  <Registry>https://github.com/TheOrangeStuff/motus/pkgs/container/motus-server</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/TheOrangeStuff/motus/issues</Support>
+  <Project>https://github.com/TheOrangeStuff/motus</Project>
+  <Overview>Mōtus server: collects live OBD2 car data from the Mōtus Android app (multiple drivers and vehicles), stores it in SQLite, and serves a web dashboard with live view, trips, maps and long-term trends. Put it behind your reverse proxy with HTTPS and WebSockets enabled.</Overview>
+  <Category>Tools: Productivity:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/TheOrangeStuff/motus/main/unraid/motus.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/TheOrangeStuff/motus/main/unraid/icon.png</Icon>
+  <ExtraParams>--user 99:100</ExtraParams>
+  <PostArgs/>
+  <Config Name="Web port" Target="8080" Default="8080" Mode="tcp" Description="Port for the dashboard and app API. Point Nginx Proxy Manager at this (enable Websockets Support)." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/motus" Mode="rw" Description="Database (motus.db). Back this up." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/motus</Config>
+  <Config Name="Admin username" Target="MOTUS_ADMIN_USER" Default="admin" Mode="" Description="Admin account created on first start only." Type="Variable" Display="always" Required="false" Mask="false">admin</Config>
+  <Config Name="Admin password" Target="MOTUS_ADMIN_PASSWORD" Default="" Mode="" Description="Password for that first admin account (8+ characters). If blank, a random one is printed in the container log. Change it in the dashboard afterwards; this is ignored once users exist." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Raw data retention (days)" Target="MOTUS_RAW_RETENTION_DAYS" Default="90" Mode="" Description="Full-detail samples are kept this long, then folded into per-minute averages. Trip summaries are kept forever." Type="Variable" Display="always" Required="false" Mask="false">90</Config>
+  <Config Name="Java options" Target="JAVA_OPTS" Default="-Xmx256m -XX:+UseSerialGC" Mode="" Description="JVM memory limit." Type="Variable" Display="advanced" Required="false" Mask="false">-Xmx256m -XX:+UseSerialGC</Config>
+</Container>

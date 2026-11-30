@@ -1,0 +1,357 @@
+package net.motus.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Looper
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import net.motus.app.data.Prefs
+import net.motus.app.obd.*
+import net.motus.shared.*
+import java.util.UUID
+
+enum class Status { IDLE, CONNECTING, STANDBY, DRIVING }
+
+data class DriveState(
+    val status: Status = Status.IDLE,
+    val message: String? = null,
+    val error: String? = null,
+    val vehicleId: Long = -1,
+    val vehicleName: String = "",
+    val protocol: String = "",
+    val vin: String? = null,
+    val tripId: String? = null,
+    val tripStartedAt: Long? = null,
+    val latest: Map<String, Double> = emptyMap(),
+    /** Recent values for live charts: key -> (time, value), last few minutes. */
+    val history: Map<String, List<Pair<Long, Double>>> = emptyMap(),
+    val codes: Codes? = null,
+    val busy: String? = null,
+    val pollHz: Double = 0.0,
+)
+
+/** Requests from the UI that need the adapter, run between polling cycles. */
+sealed interface DriveRequest {
+    data object ReadCodes : DriveRequest
+    data object ClearCodes : DriveRequest
+}
+
+object Drive {
+    internal val _state = MutableStateFlow(DriveState())
+    val state: StateFlow<DriveState> = _state
+    internal val requests = Channel<DriveRequest>(Channel.UNLIMITED)
+
+    fun start(ctx: Context, adapter: String, vehicleId: Long) {
+        val i = Intent(ctx, DriveService::class.java).setAction(DriveService.START)
+            .putExtra("adapter", adapter).putExtra("vehicle", vehicleId)
+        ContextCompat.startForegroundService(ctx, i)
+    }
+
+    fun stop(ctx: Context) {
+        ctx.startService(Intent(ctx, DriveService::class.java).setAction(DriveService.STOP))
+    }
+
+    fun request(r: DriveRequest) { requests.trySend(r) }
+}
+
+class DriveService : LifecycleService() {
+    private val app get() = application as MotusApp
+    private var job: Job? = null
+    private var wake: PowerManager.WakeLock? = null
+    private var location: LocationManager? = null
+    private val gpsBuffer = mutableListOf<GpsPoint>()
+    private val locListener = LocationListener { l: Location ->
+        synchronized(gpsBuffer) {
+            gpsBuffer += GpsPoint(l.time, l.latitude, l.longitude,
+                if (l.hasAltitude()) l.altitude else null, if (l.hasSpeed()) l.speed else null, if (l.hasAccuracy()) l.accuracy else null)
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        when (intent?.action) {
+            START -> {
+                if (job?.isActive == true) return START_NOT_STICKY
+                goForeground("Connecting to the adapter…")
+                val adapter = intent.getStringExtra("adapter") ?: return START_NOT_STICKY.also { stopSelf() }
+                val vehicleId = intent.getLongExtra("vehicle", -1)
+                job = lifecycleScope.launch { run(adapter, vehicleId) }
+            }
+            STOP -> { job?.cancel(); if (job == null) stopSelf() }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    private fun goForeground(text: String) {
+        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (hasPerm(Manifest.permission.ACCESS_FINE_LOCATION)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        startForeground(NOTIFY_ID, notification(text), type)
+    }
+
+    private fun notification(text: String): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, DriveService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, MotusApp.CHANNEL)
+            .setSmallIcon(R.drawable.ic_notify).setContentTitle("Mōtus").setContentText(text)
+            .setContentIntent(open).setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Disconnect", stop).build())
+            .build()
+    }
+
+    private var lastNotify = 0L
+    private fun notifyStatus(text: String, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastNotify < 5_000) return
+        lastNotify = now
+        getSystemService(android.app.NotificationManager::class.java).notify(NOTIFY_ID, notification(text))
+    }
+
+    private fun set(f: (DriveState) -> DriveState) = Drive._state.update(f)
+
+    @SuppressLint("WakelockTimeout")
+    private suspend fun run(adapter: String, chosenVehicle: Long) {
+        val prefs = app.prefs
+        var session: ObdSession? = null
+        wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motus:drive").apply { acquire() }
+        set { DriveState(status = Status.CONNECTING, message = "Connecting to the adapter…") }
+        try {
+            val link = if (adapter == Prefs.DEMO_ADAPTER) DemoLink() else BluetoothLink.connect(adapter)
+            session = ObdSession(link)
+            set { it.copy(message = "Talking to the car…") }
+            session.init()
+
+            val vehicle = resolveVehicle(session, adapter, chosenVehicle)
+            set { it.copy(status = Status.STANDBY, message = null, protocol = session.protocol, vin = session.vin,
+                vehicleId = vehicle?.id ?: -1, vehicleName = vehicle?.name ?: "Unknown vehicle") }
+            if (vehicle == null) throw ObdException("Pick or add a vehicle first.")
+            notifyStatus("Connected to ${vehicle.name} · waiting for the engine", force = true)
+            checkCodes(session, vehicle.id, logChanges = true)
+            Recorder(session, vehicle.id).run()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            set { it.copy(status = Status.IDLE, error = e.message ?: e.toString(), message = null) }
+        } finally {
+            session?.close()
+            stopGps()
+            wake?.let { if (it.isHeld) it.release() }
+            set { it.copy(status = Status.IDLE, tripId = null, message = it.message, busy = null) }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            job = null
+        }
+    }
+
+    /** VIN match first, then the adapter that lives in the car, then the user's choice. Fills in missing VIN/adapter. */
+    private fun resolveVehicle(session: ObdSession, adapter: String, chosen: Long): VehicleDto? {
+        val prefs = app.prefs
+        val vs = prefs.vehicles
+        val byVin = session.vin?.let { v -> vs.firstOrNull { it.vin.equals(v, ignoreCase = true) } }
+        val byMac = if (adapter != Prefs.DEMO_ADAPTER) vs.filter { it.adapterMac.equals(adapter, ignoreCase = true) }.singleOrNull() else null
+        val v = byVin ?: vs.firstOrNull { it.id == chosen } ?: byMac ?: return null
+        var updated = v
+        if (v.vin == null && session.vin != null) updated = updated.copy(vin = session.vin)
+        if (v.adapterMac == null && adapter != Prefs.DEMO_ADAPTER) updated = updated.copy(adapterMac = adapter.uppercase())
+        if (updated != v) {
+            app.uploader.vehicleUpdate(updated)
+            prefs.vehicles = vs.map { if (it.id == v.id) updated else it }
+        }
+        prefs.vehicleId = v.id
+        return updated
+    }
+
+    private suspend fun checkCodes(session: ObdSession, vehicleId: Long, logChanges: Boolean) {
+        set { it.copy(busy = "Reading trouble codes…") }
+        try {
+            val c = session.codes()
+            set { it.copy(codes = c) }
+            val sig = (c.stored.sorted() + listOf("|") + c.pending.sorted()).joinToString(",")
+            if (logChanges && app.prefs.lastDtcs(vehicleId) != sig) {
+                app.prefs.setLastDtcs(vehicleId, sig)
+                app.uploader.event(EventDto(UUID.randomUUID().toString(), vehicleId, t = c.readAt, type = EventTypes.DTC,
+                    data = buildJsonObject {
+                        put("stored", JsonArray(c.stored.map { JsonPrimitive(it) }))
+                        put("pending", JsonArray(c.pending.map { JsonPrimitive(it) }))
+                        put("permanent", JsonArray(c.permanent.map { JsonPrimitive(it) }))
+                        c.readiness?.let { put("mil", it.milOn) }
+                    }))
+            }
+        } catch (e: Exception) {
+            set { it.copy(error = "Couldn't read codes: ${e.message}") }
+        } finally { set { it.copy(busy = null) } }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startGps() {
+        if (location != null || !hasPerm(Manifest.permission.ACCESS_FINE_LOCATION)) return
+        location = getSystemService(LocationManager::class.java).also {
+            runCatching { it.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper()) }
+        }
+    }
+
+    private fun stopGps() { location?.removeUpdates(locListener); location = null }
+
+    /**
+     * Standby: watch RPM and battery closely (to catch resting and cranking voltage).
+     * Driving: poll every supported PID on a schedule, upload a batch every second.
+     * Engine off for 2 minutes ends the trip; 10 minutes of standby disconnects.
+     */
+    private inner class Recorder(val session: ObdSession, val vehicleId: Long) {
+        val plan = Pids.plan(session.supported)
+        val fast = plan.filter { it.rate == Rate.FAST }
+        val medium = plan.filter { it.rate == Rate.MEDIUM }
+        val slow = plan.filter { it.rate == Rate.SLOW }
+        val rpmDef = Pids.byPid[0x0C]!!
+        val chartKeys = setOf("speed", "rpm", "stft1", "ltft1", "o2s1", "o2s2", "lambda1", "coolant", "batt")
+
+        val prebuffer = ArrayDeque<Sample>() // standby samples, last 30 s
+        val pending = mutableListOf<Sample>()
+        var tripId: String? = null
+        var seq = 0L
+        var lastFlush = 0L
+        var engineOffSince: Long? = null
+        var standbySince = System.currentTimeMillis()
+        var mi = 0; var si = 0
+
+        fun record(k: String, v: Double, t: Long = System.currentTimeMillis()) {
+            val s = Sample(t, k, v)
+            if (tripId == null) { prebuffer.addLast(s); while (prebuffer.isNotEmpty() && prebuffer.first().t < t - 30_000) prebuffer.removeFirst() }
+            else pending += s
+            set { st ->
+                val hist = if (k in chartKeys) st.history + (k to ((st.history[k] ?: emptyList()).dropWhile { it.first < t - 300_000 } + (t to v))) else st.history
+                st.copy(latest = st.latest + (k to v), history = hist)
+            }
+        }
+
+        fun flush(endedAt: Long? = null) {
+            val id = tripId ?: return
+            val gps = synchronized(gpsBuffer) { gpsBuffer.toList().also { gpsBuffer.clear() } }
+            if (pending.isEmpty() && gps.isEmpty() && endedAt == null) return
+            app.uploader.data(DataBatch(id, ++seq, pending.toList(), gps, endedAt))
+            pending.clear(); lastFlush = System.currentTimeMillis()
+        }
+
+        fun startTrip(now: Long) {
+            val id = UUID.randomUUID().toString()
+            tripId = id; seq = 0
+            val startedAt = prebuffer.firstOrNull()?.t ?: now
+            app.uploader.startTrip(TripStart(id, vehicleId, startedAt, session.protocol, session.supported.sorted()))
+            pending.addAll(prebuffer); prebuffer.clear()
+            synchronized(gpsBuffer) { gpsBuffer.clear() }
+            startGps()
+            set { it.copy(status = Status.DRIVING, tripId = id, tripStartedAt = startedAt) }
+            notifyStatus("Recording a drive", force = true)
+        }
+
+        fun endTrip(at: Long) {
+            flush(endedAt = at)
+            tripId = null; stopGps(); standbySince = System.currentTimeMillis()
+            set { it.copy(status = Status.STANDBY, tripId = null, tripStartedAt = null, message = "Drive saved") }
+            notifyStatus("Drive saved · waiting for the engine", force = true)
+        }
+
+        suspend fun handleRequests() {
+            while (true) {
+                val r = Drive.requests.tryReceive().getOrNull() ?: return
+                when (r) {
+                    DriveRequest.ReadCodes -> checkCodes(session, vehicleId, logChanges = true)
+                    DriveRequest.ClearCodes -> {
+                        set { it.copy(busy = "Clearing codes…") }
+                        try {
+                            session.clearCodes()
+                            app.uploader.event(EventDto(UUID.randomUUID().toString(), vehicleId, t = System.currentTimeMillis(), type = EventTypes.DTC_CLEARED))
+                            set { it.copy(message = "Codes cleared") }
+                        } catch (e: Exception) { set { it.copy(error = "Clearing failed: ${e.message}") } }
+                        finally { set { it.copy(busy = null) } }
+                        delay(1500)
+                        checkCodes(session, vehicleId, logChanges = true)
+                    }
+                }
+            }
+        }
+
+        suspend fun run() {
+            // Whatever ends the loop (Disconnect, adapter unplugged, error), close the trip cleanly.
+            try { loop() } finally { if (tripId != null) endTrip(System.currentTimeMillis()) }
+        }
+
+        private suspend fun loop() {
+            var cycles = 0; var cycleStart = System.currentTimeMillis()
+            while (true) {
+                handleRequests()
+                val now = System.currentTimeMillis()
+                if (tripId == null) {
+                    // Standby: fast RPM + battery to catch the start and the cranking dip.
+                    val rpm = session.read(rpmDef)
+                    session.battery()?.let { record("batt", it) }
+                    if (rpm != null) record("rpm", rpm)
+                    if (rpm != null && rpm >= 400) { startTrip(now); continue }
+                    if (now - standbySince > 10 * 60_000) { set { it.copy(message = "Disconnected after 10 minutes with the engine off") }; return }
+                    delay(150)
+                } else {
+                    for (d in fast) session.read(d)?.let { record(d.key, it) }
+                    if (medium.isNotEmpty()) { val d = medium[mi++ % medium.size]; session.read(d)?.let { record(d.key, it) } }
+                    // Battery takes one slot in the slow rotation.
+                    val slot = si++ % (slow.size + 1)
+                    if (slot == slow.size) session.battery()?.let { record("batt", it) }
+                    else { val d = slow[slot]; session.read(d)?.let { record(d.key, it) } }
+
+                    val rpm = Drive.state.value.latest["rpm"]
+                    val lastRpmT = Drive.state.value.history["rpm"]?.lastOrNull()?.first ?: 0
+                    val off = rpm == null || rpm < 300 || now - lastRpmT > 5_000
+                    if (off) { if (engineOffSince == null) engineOffSince = now } else engineOffSince = null
+                    if (engineOffSince != null && now - engineOffSince!! > 120_000) { endTrip(engineOffSince!!); continue }
+                    if (now - lastFlush >= 1_000) flush()
+                    if (fast.isEmpty()) delay(500)
+                    val sp = Drive.state.value.latest["speed"]
+                    notifyStatus(if (sp != null) "Recording · ${if (app.prefs.usUnits) "%.0f mph".format(Metrics.mph(sp)) else "%.0f km/h".format(sp)}" else "Recording a drive")
+                }
+                cycles++
+                if (cycles % 10 == 0) {
+                    val el = (System.currentTimeMillis() - cycleStart) / 1000.0
+                    set { it.copy(pollHz = (cycles / el) * (if (tripId != null) fast.size + 2 else 2)) }
+                    cycles = 0; cycleStart = System.currentTimeMillis()
+                }
+            }
+        }
+
+    }
+
+    override fun onDestroy() {
+        job?.cancel()
+        stopGps()
+        wake?.let { if (it.isHeld) it.release() }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val START = "net.motus.app.START"
+        const val STOP = "net.motus.app.STOP"
+        const val NOTIFY_ID = 1
+    }
+}

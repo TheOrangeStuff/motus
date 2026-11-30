@@ -1,0 +1,53 @@
+package net.motus.app.data
+
+import android.content.Context
+import kotlinx.serialization.builtins.ListSerializer
+import net.motus.shared.MotusJson
+import net.motus.shared.UserDto
+import net.motus.shared.VehicleDto
+
+class Prefs(ctx: Context) {
+    private val p = ctx.getSharedPreferences("motus", Context.MODE_PRIVATE)
+
+    var serverUrl: String
+        get() = p.getString("server", DEFAULT_SERVER)!!
+        set(v) = p.edit().putString("server", v.trim().trimEnd('/')).apply()
+
+    var token: String?
+        get() = p.getString("token", null)
+        set(v) = p.edit().putString("token", v).apply()
+
+    var user: UserDto?
+        get() = p.getString("user", null)?.let { runCatching { MotusJson.decodeFromString(UserDto.serializer(), it) }.getOrNull() }
+        set(v) = p.edit().putString("user", v?.let { MotusJson.encodeToString(UserDto.serializer(), it) }).apply()
+
+    var vehicles: List<VehicleDto>
+        get() = p.getString("vehicles", null)?.let {
+            runCatching { MotusJson.decodeFromString(ListSerializer(VehicleDto.serializer()), it) }.getOrNull()
+        } ?: emptyList()
+        set(v) = p.edit().putString("vehicles", MotusJson.encodeToString(ListSerializer(VehicleDto.serializer()), v)).apply()
+
+    var vehicleId: Long
+        get() = p.getLong("vehicle", -1)
+        set(v) = p.edit().putLong("vehicle", v).apply()
+
+    /** Bluetooth MAC of the chosen adapter, or [DEMO_ADAPTER]. */
+    var adapter: String?
+        get() = p.getString("adapter", null)
+        set(v) = p.edit().putString("adapter", v).apply()
+
+    var usUnits: Boolean
+        get() = p.getBoolean("us", true)
+        set(v) = p.edit().putBoolean("us", v).apply()
+
+    /** Last trouble codes seen per vehicle, so a "dtc" log entry is only made when they change. */
+    fun lastDtcs(vehicleId: Long): String? = p.getString("dtc_$vehicleId", null)
+    fun setLastDtcs(vehicleId: Long, v: String) = p.edit().putString("dtc_$vehicleId", v).apply()
+
+    fun signOut() = p.edit().remove("token").remove("user").apply()
+
+    companion object {
+        const val DEFAULT_SERVER = "https://"
+        const val DEMO_ADAPTER = "DEMO"
+    }
+}

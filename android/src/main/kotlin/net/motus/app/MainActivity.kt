@@ -1,0 +1,64 @@
+package net.motus.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import net.motus.app.ui.*
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as MotusApp
+        setContent {
+            MotusTheme {
+                var signedIn by remember { mutableStateOf(app.prefs.token != null) }
+                if (!signedIn) LoginScreen(app) { signedIn = true }
+                else Main(app) { signedIn = false }
+            }
+        }
+    }
+}
+
+private enum class Tab(val title: String) { DRIVE("Drive"), CODES("Codes"), LOG("Log"), SETTINGS("Settings") }
+
+@Composable
+private fun Main(app: MotusApp, onSignOut: () -> Unit) {
+    var tab by rememberSaveable { mutableStateOf(Tab.DRIVE) }
+    Scaffold(
+        containerColor = Bg,
+        bottomBar = {
+            NavigationBar(containerColor = Panel) {
+                Tab.entries.forEach { t ->
+                    NavigationBarItem(
+                        selected = tab == t, onClick = { tab = t }, label = { Text(t.title) },
+                        icon = {
+                            Icon(when (t) {
+                                Tab.DRIVE -> Icons.Filled.PlayArrow; Tab.CODES -> Icons.Filled.Build
+                                Tab.LOG -> Icons.Filled.Edit; Tab.SETTINGS -> Icons.Filled.Settings
+                            }, null)
+                        })
+                }
+            }
+        },
+    ) { pad ->
+        val m = Modifier.padding(pad)
+        when (tab) {
+            Tab.DRIVE -> DriveScreen(app, m)
+            Tab.CODES -> CodesScreen(app, m)
+            Tab.LOG -> LogScreen(app, m)
+            Tab.SETTINGS -> SettingsScreen(app, m, onSignOut)
+        }
+    }
+}

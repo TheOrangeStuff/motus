@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mōtus</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top" hidden>
+  <a class="brand" href="#/live">Mōtus</a>
+  <nav>
+    <a href="#/live" data-nav="live">Live</a>
+    <a href="#/trips" data-nav="trips">Trips</a>
+    <a href="#/trends" data-nav="trends">Trends</a>
+    <a href="#/log" data-nav="log">Log</a>
+    <a href="#/garage" data-nav="garage">Garage</a>
+    <a href="#/account" data-nav="account">Account</a>
+  </nav>
+  <div class="right">
+    <select id="vehicle" aria-label="Vehicle"></select>
+    <button id="units" class="ghost" title="Switch units"></button>
+  </div>
+</header>
+<main id="view"></main>
+<script src="vendor/uPlot.iife.min.js"></script>
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
