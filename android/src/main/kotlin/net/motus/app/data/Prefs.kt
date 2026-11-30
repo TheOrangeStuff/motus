@@ -49,6 +49,11 @@ class Prefs(ctx: Context) {
         get() = p.getBoolean("pureBlack", false)
         set(v) = p.edit().putBoolean("pureBlack", v).apply()
 
+    /** versionCode whose "What's new" the user has seen; 0 on a fresh install. */
+    var seenVersionCode: Int
+        get() = p.getInt("seenVersionCode", 0)
+        set(v) = p.edit().putInt("seenVersionCode", v).apply()
+
     var usUnits: Boolean
         get() = p.getBoolean("us", true)
         set(v) = p.edit().putBoolean("us", v).apply()
@@ -56,6 +61,9 @@ class Prefs(ctx: Context) {
     /** Last trouble codes seen per vehicle, so a "dtc" log entry is only made when they change. */
     fun lastDtcs(vehicleId: Long): String? = p.getString("dtc_$vehicleId", null)
     fun setLastDtcs(vehicleId: Long, v: String) = p.edit().putString("dtc_$vehicleId", v).apply()
+
+    fun getString(k: String): String? = p.getString(k, null)
+    fun putString(k: String, v: String) = p.edit().putString(k, v).apply()
 
     fun signOut() = p.edit().remove("token").remove("user").apply()
 

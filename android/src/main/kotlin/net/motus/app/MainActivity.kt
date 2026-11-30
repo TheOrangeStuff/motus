@@ -26,9 +26,26 @@ class MainActivity : ComponentActivity() {
                 var signedIn by remember { mutableStateOf(app.prefs.token != null) }
                 if (!signedIn) LoginScreen(app) { signedIn = true }
                 else Main(app) { signedIn = false }
+                // Once per update: show the changelog entries added since the version last seen.
+                var notes by remember {
+                    val seen = app.prefs.seenVersionCode
+                    // Installs from before "What's new" existed (v0.1.x) have no record but are signed in.
+                    val upgraded = seen in 1 until BuildConfig.VERSION_CODE || (seen == 0 && app.prefs.token != null)
+                    mutableStateOf(if (upgraded)
+                        WhatsNew.since(WhatsNew.load(this), app.prefs.getString("seenVersionName") ?: "0.1.2") else emptyList())
+                }
+                LaunchedEffect(Unit) {
+                    if (notes.isEmpty()) markSeen(app)
+                }
+                if (notes.isNotEmpty()) WhatsNewDialog(notes) { notes = emptyList(); markSeen(app) }
             }
         }
     }
+}
+
+private fun markSeen(app: MotusApp) {
+    app.prefs.seenVersionCode = BuildConfig.VERSION_CODE
+    app.prefs.putString("seenVersionName", BuildConfig.VERSION_NAME.removeSuffix("-debug"))
 }
 
 private enum class Tab(val title: String) { DRIVE("Drive"), CODES("Codes"), LOG("Log"), SETTINGS("Settings") }

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.1
+
+- **What's new**: the app shows these release notes once after each update, and keeps the full list under Settings → About.
+
 ## v0.2.0
 
 - **Claude summaries** (server, optional): set `ANTHROPIC_API_KEY` to get weekly and monthly summaries per vehicle, plus single-drive summaries on request. New **Insights** page and a "Summarize this drive" button on trip pages. Only per-trip summary numbers are sent (no GPS, VIN, MAC, names, notes or station names); "Preview what's sent" shows the exact text. Daily request cap, model/effort settings.

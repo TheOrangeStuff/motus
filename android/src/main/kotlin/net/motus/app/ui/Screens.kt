@@ -480,7 +480,13 @@ fun SettingsScreen(app: MotusApp, modifier: Modifier, onSignOut: () -> Unit) {
             Text(if (pending == 0) "Everything is uploaded." else "$pending item(s) waiting to upload.")
             OutlinedButton(onClick = { app.uploader.kick() }) { Text("Retry now") }
         }
-        Text("Mōtus ${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 12.sp)
+        var showNotes by remember { mutableStateOf(false) }
+        Section("About") {
+            Text("Mōtus ${BuildConfig.VERSION_NAME}")
+            OutlinedButton(onClick = { showNotes = !showNotes }) { Text(if (showNotes) "Hide what's new" else "What's new") }
+            if (showNotes) ReleaseNotes(remember { WhatsNew.load(ctx) })
+        }
+        Spacer(Modifier.height(12.dp))
     }
     if (confirmOut) AlertDialog(onDismissRequest = { confirmOut = false }, title = { Text("Sign out?") },
         text = { Text(if (pending > 0) "$pending item(s) haven't uploaded yet. They'll upload after you sign back in." else "You can sign back in any time.") },

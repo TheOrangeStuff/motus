@@ -64,3 +64,12 @@ dependencies {
 }
 
 dependencies { testImplementation("junit:junit:4.13.2") }
+
+// Bundle the repo's CHANGELOG.md so the app can show "What's new".
+val whatsNewDir = layout.buildDirectory.dir("generated/whatsnew")
+val copyChangelog by tasks.registering(Copy::class) {
+    from(rootProject.file("CHANGELOG.md"))
+    into(whatsNewDir)
+}
+android.sourceSets["main"].assets.srcDir(whatsNewDir)
+tasks.named("preBuild") { dependsOn(copyChangelog) }
