@@ -36,6 +36,11 @@ class Prefs(ctx: Context) {
         get() = p.getString("adapter", null)
         set(v) = p.edit().putString("adapter", v).apply()
 
+    /** Whether the location prompt has been shown before (after two refusals Android stops showing it). */
+    var askedGps: Boolean
+        get() = p.getBoolean("askedGps", false)
+        set(v) = p.edit().putBoolean("askedGps", v).apply()
+
     var usUnits: Boolean
         get() = p.getBoolean("us", true)
         set(v) = p.edit().putBoolean("us", v).apply()

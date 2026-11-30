@@ -47,7 +47,7 @@ Install with [Obtainium](https://github.com/ImranR98/Obtainium): **Add app** →
 First run:
 1. Pair the adapter in **Android Settings → Connected devices → Pair new device** (PIN is usually `1234`).
 2. Sign in with your server address and account.
-3. Pick the vehicle and the adapter on the **Drive** tab and tap **Connect**. The **Demo adapter** simulates a 2004 Corolla, built from that car's real responses, for trying things out without the car.
+3. Allow **Nearby devices** (Bluetooth) when asked, add your vehicle, pick the adapter on the **Drive** tab and tap **Connect**.
 
 Newer cars (CAN, e.g. the CX-30) report their VIN, so the app recognises which car it's plugged into and fills in the VIN on the server. Older cars are matched by the adapter that lives in them.
 

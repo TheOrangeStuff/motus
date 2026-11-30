@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.1
+
+- Fix: the paired adapter never showed up and Connect stayed greyed out, because Bluetooth permission was only requested when tapping Connect. The app now asks when the Drive tab opens, has an "Allow Bluetooth access" button, and refreshes the list when you come back from pairing in Settings.
+- The OBD adapter is picked automatically when it's the only one that looks like one.
+- The Drive tab says why Connect is disabled (no vehicle, no permission, no adapter).
+- Location (GPS, for the trip map) is requested together with Bluetooth when the Drive tab opens, with an "Allow location" button if it was refused.
+- Removed the demo adapter option.
+
 ## v0.1.0
 
 First release.

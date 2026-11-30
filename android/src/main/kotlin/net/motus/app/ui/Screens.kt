@@ -26,7 +26,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import net.motus.app.*
@@ -99,7 +101,7 @@ fun DriveScreen(app: MotusApp, modifier: Modifier) {
     val upErr by app.uploader.lastError.collectAsState()
     var vehicles by remember { mutableStateOf(app.prefs.vehicles) }
     var vehicleId by remember { mutableLongStateOf(app.prefs.vehicleId.takeIf { id -> vehicles.any { it.id == id } } ?: vehicles.firstOrNull()?.id ?: -1) }
-    var adapter by remember { mutableStateOf(app.prefs.adapter) }
+    var adapter by remember { mutableStateOf(app.prefs.adapter?.takeIf { it != Prefs.DEMO_ADAPTER }) }
     var showAdd by remember { mutableStateOf(false) }
     var permMsg by remember { mutableStateOf<String?>(null) }
     val us = app.prefs.usUnits
@@ -110,25 +112,45 @@ fun DriveScreen(app: MotusApp, modifier: Modifier) {
             if (it.none { v -> v.id == vehicleId }) vehicleId = it.firstOrNull()?.id ?: -1 }
     }
 
+    fun granted(p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
+    var btGranted by remember { mutableStateOf(granted(Manifest.permission.BLUETOOTH_CONNECT)) }
+    var gpsGranted by remember { mutableStateOf(granted(Manifest.permission.ACCESS_FINE_LOCATION)) }
+    var refresh by remember { mutableIntStateOf(0) }
+    // Re-check permission and the paired list whenever the app comes back (e.g. after pairing in Settings).
+    LifecycleResumeEffect(Unit) {
+        btGranted = granted(Manifest.permission.BLUETOOTH_CONNECT); gpsGranted = granted(Manifest.permission.ACCESS_FINE_LOCATION); refresh++
+        onPauseOrDispose { }
+    }
+
+    // Ask for Bluetooth (+ location for the map, notifications for the drive notice) up front,
+    // because the paired-device list can't be read without it.
     val needed = buildList {
-        add(Manifest.permission.BLUETOOTH_CONNECT); add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+        add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION)
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }
-    fun granted(p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        btGranted = granted(Manifest.permission.BLUETOOTH_CONNECT); gpsGranted = granted(Manifest.permission.ACCESS_FINE_LOCATION); refresh++
+        permMsg = if (!btGranted) "Mōtus needs the Nearby devices permission to see and talk to the adapter." else null
+    }
+    LaunchedEffect(Unit) { val missing = needed.filterNot(::granted); if (missing.isNotEmpty()) { if (Manifest.permission.ACCESS_FINE_LOCATION in missing) app.prefs.askedGps = true; permLauncher.launch(missing.toTypedArray()) } }
+
+    val bonded = remember(btGranted, refresh, st.status) {
+        if (!btGranted) emptyList()
+        else runCatching { ctx.getSystemService(BluetoothManager::class.java).adapter.bondedDevices.map { (it.name ?: it.address) to it.address } }
+            .getOrDefault(emptyList()).sortedByDescending { (n, _) -> n.contains("OBD", true) || n.contains("VEEPEAK", true) || n.contains("ELM", true) }
+    }
+    // Pre-select the adapter: the one used last if still paired, else anything that looks like an OBD adapter.
+    LaunchedEffect(bonded) {
+        if (bonded.none { it.second == adapter }) adapter = bonded.firstOrNull { (n, _) ->
+            n.contains("OBD", true) || n.contains("VEEPEAK", true) || n.contains("ELM", true) || n.contains("VLINK", true)
+        }?.second
+    }
+
     fun startDrive() {
         val a = adapter ?: return
         app.prefs.adapter = a; app.prefs.vehicleId = vehicleId
         Drive.start(ctx, a, vehicleId)
-    }
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        if (res[Manifest.permission.BLUETOOTH_CONNECT] == false && adapter != Prefs.DEMO_ADAPTER) permMsg = "Mōtus needs the Nearby devices permission to talk to the adapter."
-        else { if (res[Manifest.permission.ACCESS_FINE_LOCATION] == false) permMsg = "Location is off, so drives won't have a map."; startDrive() }
-    }
-
-    val bonded = remember(st.status) {
-        if (!granted(Manifest.permission.BLUETOOTH_CONNECT)) emptyList()
-        else runCatching { ctx.getSystemService(BluetoothManager::class.java).adapter.bondedDevices.map { (it.name ?: it.address) to it.address } }
-            .getOrDefault(emptyList()).sortedByDescending { (n, _) -> n.contains("OBD", true) || n.contains("VEEPEAK", true) || n.contains("ELM", true) }
     }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(screenPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -136,24 +158,52 @@ fun DriveScreen(app: MotusApp, modifier: Modifier) {
         val active = st.status != Status.IDLE
         if (!active) {
             Section("Vehicle") {
-                if (vehicles.isEmpty()) Text("No vehicles yet.", color = Muted)
-                Picker(vehicles.map { it.name to it.id }, vehicleId) { vehicleId = it }
+                if (vehicles.isEmpty()) Text("No vehicles yet. Add the car you're in.", color = Warm)
+                else Picker(vehicles.map { it.name to it.id }, vehicleId) { vehicleId = it }
                 TextButton(onClick = { showAdd = true }) { Text("+ Add a vehicle") }
             }
             Section("Adapter") {
-                val opts = bonded + ("Demo adapter (simulated Corolla)" to Prefs.DEMO_ADAPTER)
-                Picker(opts.map { it }, adapter) { adapter = it }
-                if (!granted(Manifest.permission.BLUETOOTH_CONNECT)) Text("Tap Connect to allow Bluetooth access, then pick your adapter.", color = Muted, fontSize = 13.sp)
-                else if (bonded.isEmpty()) Text("No paired adapters. Pair it first in Android Settings → Connected devices → Pair new device (PIN is usually 1234).", color = Muted, fontSize = 13.sp)
+                if (!btGranted) {
+                    Text("Mōtus needs the Nearby devices permission to see your paired adapter.", color = Warm, fontSize = 13.sp)
+                    OutlinedButton(onClick = {
+                        val missing = needed.filterNot(::granted)
+                        if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
+                        // Android stops showing the prompt after two refusals; send them to the app's settings instead.
+                        if (!granted(Manifest.permission.BLUETOOTH_CONNECT)) ctx.startActivity(
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
+                    }) { Text("Allow Bluetooth access") }
+                } else if (bonded.isEmpty()) {
+                    Text("No paired Bluetooth devices. Pair the adapter in Android Settings → Connected devices → Pair new device (PIN is usually 1234), then come back.", color = Warm, fontSize = 13.sp)
+                } else {
+                    Picker(bonded, adapter) { adapter = it }
+                    Text("This lists devices paired with the phone. Pick your OBD adapter.", color = Muted, fontSize = 12.sp)
+                }
+            }
+            if (!gpsGranted) Section("Location") {
+                Text("Allow precise location so drives are recorded with a GPS track for the map. Drives still record without it.", color = Warm, fontSize = 13.sp)
+                OutlinedButton(onClick = {
+                    if (ActivityCompat.shouldShowRequestPermissionRationale(ctx as android.app.Activity, Manifest.permission.ACCESS_FINE_LOCATION) || !app.prefs.askedGps) {
+                        app.prefs.askedGps = true
+                        permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    } else ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
+                }) { Text("Allow location") }
             }
             st.error?.let { Text(it, color = Bad) }
             st.message?.let { Text(it, color = Muted) }
             permMsg?.let { Text(it, color = Warm, fontSize = 13.sp) }
-            Button(modifier = Modifier.fillMaxWidth().height(52.dp), enabled = adapter != null && vehicleId > 0, onClick = {
+            val blocker = when {
+                vehicles.isEmpty() || vehicleId <= 0 -> "Add or pick a vehicle to connect."
+                !btGranted -> "Allow Bluetooth access to connect."
+                adapter == null -> "Pick your adapter to connect."
+                else -> null
+            }
+            Button(modifier = Modifier.fillMaxWidth().height(52.dp), enabled = blocker == null, onClick = {
                 permMsg = null
                 val missing = needed.filterNot(::granted)
-                if (missing.isEmpty()) startDrive() else permLauncher.launch(missing.toTypedArray())
+                if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
+                startDrive()
             }) { Text("Connect", fontSize = 17.sp) }
+            blocker?.let { Text(it, color = Muted, fontSize = 13.sp) }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
