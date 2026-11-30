@@ -41,6 +41,14 @@ class Prefs(ctx: Context) {
         get() = p.getBoolean("askedGps", false)
         set(v) = p.edit().putBoolean("askedGps", v).apply()
 
+    var dynamicColor: Boolean
+        get() = p.getBoolean("dynamicColor", false)
+        set(v) = p.edit().putBoolean("dynamicColor", v).apply()
+
+    var pureBlack: Boolean
+        get() = p.getBoolean("pureBlack", false)
+        set(v) = p.edit().putBoolean("pureBlack", v).apply()
+
     var usUnits: Boolean
         get() = p.getBoolean("us", true)
         set(v) = p.edit().putBoolean("us", v).apply()

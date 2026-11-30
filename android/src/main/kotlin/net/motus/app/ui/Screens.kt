@@ -454,6 +454,22 @@ fun SettingsScreen(app: MotusApp, modifier: Modifier, onSignOut: () -> Unit) {
                 OutlinedButton(onClick = { confirmOut = true }) { Text("Sign out") }
             }
         }
+        Section("Appearance") {
+            if (Build.VERSION.SDK_INT >= 31) Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Wallpaper colours")
+                    Text("Material You: accents follow your wallpaper", color = Muted, fontSize = 12.sp)
+                }
+                Switch(ThemeState.dynamic, { ThemeState.dynamic = it; app.prefs.dynamicColor = it })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pure black background")
+                    Text("Solid black, easiest on an OLED screen at night", color = Muted, fontSize = 12.sp)
+                }
+                Switch(ThemeState.pureBlack, { ThemeState.pureBlack = it; app.prefs.pureBlack = it })
+            }
+        }
         Section("Units") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("US units (mph, °F, mpg)", Modifier.weight(1f))

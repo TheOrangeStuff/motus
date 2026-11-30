@@ -5,7 +5,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -17,24 +22,45 @@ import androidx.compose.ui.unit.sp
 import net.motus.shared.Pids
 import kotlin.math.abs
 
-val Bg = Color(0xFF0D1117)
-val Panel = Color(0xFF151B23)
-val Panel2 = Color(0xFF1B2330)
-val Muted = Color(0xFF8B98A8)
-val Accent = Color(0xFF3BA7FF)
+// Status colours stay fixed in every theme so warnings read the same.
 val Warm = Color(0xFFFFB347)
 val Good = Color(0xFF3FB950)
 val Bad = Color(0xFFF85149)
-val SeriesColors = listOf(Accent, Warm, Good, Color(0xFFD2A8FF))
 
-val MotusColors = darkColorScheme(
-    primary = Accent, onPrimary = Color(0xFF06121F), secondary = Warm, background = Bg, surface = Panel,
-    surfaceVariant = Panel2, onSurface = Color(0xFFE6EDF3), onSurfaceVariant = Muted, error = Bad,
-    surfaceContainer = Panel, surfaceContainerHigh = Panel2, surfaceContainerHighest = Panel2,
+// Surface colours come from the active theme (default, wallpaper colours, and/or pure black).
+val Bg: Color @Composable get() = MaterialTheme.colorScheme.background
+val Panel: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
+val Panel2: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerHighest
+val Muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+val Accent: Color @Composable get() = MaterialTheme.colorScheme.primary
+val SeriesColors: List<Color> @Composable get() = listOf(MaterialTheme.colorScheme.primary, Warm, Good, MaterialTheme.colorScheme.tertiary)
+
+private val MotusColors = darkColorScheme(
+    primary = Color(0xFF3BA7FF), onPrimary = Color(0xFF06121F), secondary = Warm, tertiary = Color(0xFFD2A8FF),
+    background = Color(0xFF0D1117), surface = Color(0xFF151B23), surfaceVariant = Color(0xFF1B2330),
+    onSurface = Color(0xFFE6EDF3), onSurfaceVariant = Color(0xFF8B98A8), error = Bad, outlineVariant = Color(0xFF283241),
+    surfaceContainerLowest = Color(0xFF0D1117), surfaceContainerLow = Color(0xFF11161D),
+    surfaceContainer = Color(0xFF151B23), surfaceContainerHigh = Color(0xFF1B2330), surfaceContainerHighest = Color(0xFF1B2330),
 )
 
+/** Theme switches, read by [MotusTheme]; changing them recolours the app immediately. */
+object ThemeState {
+    var dynamic by mutableStateOf(false)
+    var pureBlack by mutableStateOf(false)
+}
+
 @Composable
-fun MotusTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = MotusColors, content = content)
+fun MotusTheme(content: @Composable () -> Unit) {
+    val ctx = LocalContext.current
+    var scheme = if (ThemeState.dynamic && Build.VERSION.SDK_INT >= 31) dynamicDarkColorScheme(ctx) else MotusColors
+    if (ThemeState.pureBlack) scheme = scheme.copy(
+        background = Color.Black, surface = Color.Black, surfaceContainerLowest = Color.Black,
+        surfaceContainerLow = Color(0xFF060606), surfaceContainer = Color(0xFF0C0C0C),
+        surfaceContainerHigh = Color(0xFF141414), surfaceContainerHighest = Color(0xFF181818),
+        surfaceVariant = Color(0xFF181818), outlineVariant = Color(0xFF262626),
+    )
+    MaterialTheme(colorScheme = scheme, content = content)
+}
 
 /** Converts a stored (metric) value for display. Returns value and unit label. */
 fun display(key: String, v: Double, us: Boolean): Pair<Double, String> {
@@ -101,10 +127,12 @@ fun LiveChart(title: String, series: List<Pair<String, List<Pair<Long, Double>>>
                 Text("● ${label(k)} %.${decimals(k)}f $u".format(v), color = SeriesColors[i % SeriesColors.size], fontSize = 12.sp)
             }
         }
+        val colors = SeriesColors
+        val grid = MaterialTheme.colorScheme.outlineVariant
         Canvas(Modifier.fillMaxWidth().height(130.dp)) {
             val end = shown.maxOf { it.second.last().first }
             val start = end - windowMs
-            for (g in 1..3) drawLine(Color(0xFF232C38), Offset(0f, size.height * g / 4), Offset(size.width, size.height * g / 4))
+            for (g in 1..3) drawLine(grid, Offset(0f, size.height * g / 4), Offset(size.width, size.height * g / 4))
             shown.forEachIndexed { i, (_, pts) ->
                 val vis = pts.filter { it.first >= start }
                 if (vis.size < 2) return@forEachIndexed
@@ -117,7 +145,7 @@ fun LiveChart(title: String, series: List<Pair<String, List<Pair<Long, Double>>>
                     val y = size.height - ((v - lo) / (hi - lo)).toFloat() * size.height
                     if (j == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                drawPath(path, SeriesColors[i % SeriesColors.size], style = Stroke(width = 2.dp.toPx()))
+                drawPath(path, colors[i % colors.size], style = Stroke(width = 2.dp.toPx()))
             }
         }
     }

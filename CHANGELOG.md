@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.2
+
+- Appearance settings: **Wallpaper colours** (Material You dynamic colour, Android 12+) and **Pure black background** (OLED black). They can be combined.
+
 ## v0.1.1
 
 - Fix: the paired adapter never showed up and Connect stayed greyed out, because Bluetooth permission was only requested when tapping Connect. The app now asks when the Drive tab opens, has an "Allow Bluetooth access" button, and refreshes the list when you come back from pairing in Settings.

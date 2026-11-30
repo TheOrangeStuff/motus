@@ -21,6 +21,8 @@ class MotusApp : Application() {
         super.onCreate()
         instance = this
         prefs = Prefs(this)
+        net.motus.app.ui.ThemeState.dynamic = prefs.dynamicColor
+        net.motus.app.ui.ThemeState.pureBlack = prefs.pureBlack
         api = Api(prefs)
         uploader = Uploader(Queue(this), api, prefs, scope)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
