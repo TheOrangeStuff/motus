@@ -60,6 +60,9 @@ class Api(private val prefs: Prefs) {
     suspend fun events(vehicleId: Long): List<EventDto> =
         call("GET", "/api/vehicles/$vehicleId/events", null, ListSerializer(EventDto.serializer()))!!
 
+    suspend fun maintenance(vehicleId: Long): List<MaintenanceItem> =
+        call("GET", "/api/vehicles/$vehicleId/maintenance", null, ListSerializer(MaintenanceItem.serializer()))!!
+
     /** Raw POST of an already-serialized body, used by the upload queue. */
     suspend fun postRaw(path: String, json: String) { call<Unit>("POST", path, json, null) }
     suspend fun putRaw(path: String, json: String) { call<Unit>("PUT", path, json, null) }

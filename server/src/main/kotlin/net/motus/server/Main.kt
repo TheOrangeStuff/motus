@@ -182,7 +182,18 @@ fun Application.motus(db: Db, cfg: Config) {
                 }
 
                 // ----- users (admin) -----
-                get("/users") { call.requireAdmin(); call.respond(db.users()) }
+                // Everyone in the household can see who's who (for choosing a trip's driver); only admins change anything.
+                get("/users") { call.respond(db.users()) }
+                put("/users/{id}") {
+                    call.requireAdmin()
+                    val id = call.parameters["id"]!!.toLong()
+                    val e = call.receive<UserEdit>()
+                    if (!e.username.matches(Regex("[A-Za-z0-9._-]{2,32}"))) throw HttpError(HttpStatusCode.BadRequest, "username: 2–32 letters, digits, . _ -")
+                    if (id == call.user().dto.id && !e.isAdmin) throw HttpError(HttpStatusCode.BadRequest, "you can't remove your own admin rights")
+                    val hash = e.password?.takeIf { it.isNotEmpty() }?.let { checkPassword(it); BCrypt.hashpw(it, BCrypt.gensalt()) }
+                    db.updateUser(id, e.copy(username = e.username.trim(), displayName = e.displayName.trim()), hash)?.let { throw HttpError(HttpStatusCode.BadRequest, it) }
+                    call.respond(db.userById(id)!!.dto)
+                }
                 post("/users") {
                     call.requireAdmin()
                     val n = call.receive<NewUser>()
@@ -256,6 +267,15 @@ fun Application.motus(db: Db, cfg: Config) {
                     val t = db.trip(call.parameters["id"]!!) ?: throw HttpError(HttpStatusCode.NotFound, "no such trip")
                     if (t.userId != call.user().dto.id && !call.user().dto.isAdmin) throw HttpError(HttpStatusCode.Forbidden, "only the driver or an admin can delete a trip")
                     db.deleteTrip(t.id); call.respond(Ok())
+                }
+                put("/trips/{id}") {
+                    val t = db.trip(call.parameters["id"]!!) ?: throw HttpError(HttpStatusCode.NotFound, "no such trip")
+                    if (t.userId != call.user().dto.id && !call.user().dto.isAdmin) throw HttpError(HttpStatusCode.Forbidden, "only the driver or an admin can change a trip")
+                    val e = call.receive<TripEdit>()
+                    e.userId?.let { db.userById(it) ?: throw HttpError(HttpStatusCode.BadRequest, "no such driver") }
+                    e.vehicleId?.let { db.vehicle(it) ?: throw HttpError(HttpStatusCode.BadRequest, "no such vehicle") }
+                    db.editTrip(t.id, e)
+                    call.respond(db.trip(t.id)!!)
                 }
                 get("/trips/{id}/samples") {
                     val keys = call.request.queryParameters["keys"]?.split(',')?.filter { it.isNotBlank() }
@@ -337,6 +357,40 @@ fun Application.motus(db: Db, cfg: Config) {
                     call.respond(listOfNotNull(db.insightForTrip(call.parameters["id"]!!)))
                 }
                 delete("/insights/{id}") { db.deleteInsight(call.parameters["id"]!!.toLong()); call.respond(Ok()) }
+
+                // ----- maintenance schedule -----
+                get("/vehicles/{id}/maintenance") { call.respond(db.maintenance(call.parameters["id"]!!.toLong())) }
+                get("/maintenance/suggested") { call.respond(Maintenance.suggested) }
+                post("/vehicles/{id}/maintenance") {
+                    val vid = call.parameters["id"]!!.toLong()
+                    db.vehicle(vid) ?: throw HttpError(HttpStatusCode.NotFound, "no such vehicle")
+                    val m = call.receive<MaintenanceItem>()
+                    if (m.name.isBlank()) throw HttpError(HttpStatusCode.BadRequest, "name required")
+                    if (m.intervalKm == null && m.intervalDays == null) throw HttpError(HttpStatusCode.BadRequest, "give a distance or time interval")
+                    if (m.id != 0L && db.maintenanceItem(m.id)?.vehicleId != vid) throw HttpError(HttpStatusCode.NotFound, "no such item")
+                    call.respond(db.maintenanceItem(db.saveMaintenance(m.copy(vehicleId = vid, name = m.name.trim())))!!)
+                }
+                // Adds the suggested items this vehicle doesn't have yet.
+                post("/vehicles/{id}/maintenance/suggested") {
+                    val vid = call.parameters["id"]!!.toLong()
+                    db.vehicle(vid) ?: throw HttpError(HttpStatusCode.NotFound, "no such vehicle")
+                    val have = db.maintenance(vid).map { it.name.lowercase() }.toSet()
+                    Maintenance.suggested.filter { it.name.lowercase() !in have }.forEach { db.saveMaintenance(it.copy(vehicleId = vid)) }
+                    call.respond(db.maintenance(vid))
+                }
+                post("/maintenance/{id}/done") {
+                    val m = db.maintenanceItem(call.parameters["id"]!!.toLong()) ?: throw HttpError(HttpStatusCode.NotFound, "no such item")
+                    val d = call.receive<MaintenanceDone>()
+                    val data = kotlinx.serialization.json.buildJsonObject {
+                        put("kind", kotlinx.serialization.json.JsonPrimitive(m.name))
+                        d.cost?.let { put("cost", kotlinx.serialization.json.JsonPrimitive(it)) }
+                        if (d.notes.isNotBlank()) put("notes", kotlinx.serialization.json.JsonPrimitive(d.notes))
+                    }
+                    // Logging it restarts the interval (see Db.saveEvent).
+                    db.saveEvent(EventDto(java.util.UUID.randomUUID().toString(), m.vehicleId, t = d.t, type = EventTypes.MAINTENANCE, odometerKm = d.odometerKm, data = data), call.user().dto.id)
+                    call.respond(db.maintenanceItem(m.id)!!)
+                }
+                delete("/maintenance/{id}") { db.deleteMaintenance(call.parameters["id"]!!.toLong()); call.respond(Ok()) }
 
                 // ----- events: fill-ups, repairs, maintenance, notes, codes -----
                 get("/vehicles/{id}/events") {

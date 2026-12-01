@@ -65,7 +65,41 @@ class ServerTest {
 
         c.post("/api/users") { auth(); setBody(NewUser("driver2", "hunter22", "Second driver")) }
         val l2 = c.post("/api/auth/login") { contentType(ContentType.Application.Json); setBody(LoginRequest("driver2", "hunter22")) }.body<LoginResponse>()
-        assertEquals(HttpStatusCode.Forbidden, c.get("/api/users") { bearerAuth(l2.token) }.status)
+        // Everyone sees the user list; only admins edit it.
+        val users = c.get("/api/users") { bearerAuth(l2.token) }.body<List<UserDto>>()
+        assertEquals(2, users.size)
+        val d2 = users.first { it.username == "driver2" }
+        assertEquals(HttpStatusCode.Forbidden, c.put("/api/users/${d2.id}") { bearerAuth(l2.token); contentType(ContentType.Application.Json); setBody(UserEdit("driver2", "X", true)) }.status)
+        assertEquals("Sam", c.put("/api/users/${d2.id}") { auth(); setBody(UserEdit("driver2", "Sam", false)) }.body<UserDto>().displayName)
+        assertEquals(HttpStatusCode.BadRequest, c.put("/api/users/${login.user.id}") { auth(); setBody(UserEdit("boss", "Boss", false)) }.status)
         assertEquals(HttpStatusCode.OK, c.get("/api/vehicles") { bearerAuth(l2.token) }.status)
+
+        // Reassign the trip's driver and car (its rolled-up minutes move with it).
+        val v2 = c.post("/api/vehicles") { auth(); setBody(VehicleDto(name = "CX-30")) }.body<VehicleDto>()
+        assertEquals(HttpStatusCode.Forbidden, c.put("/api/trips/trip-1") { bearerAuth(l2.token); contentType(ContentType.Application.Json); setBody(TripEdit(userId = d2.id)) }.status)
+        val moved = c.put("/api/trips/trip-1") { auth(); setBody(TripEdit(userId = d2.id, vehicleId = v2.id)) }.body<TripDto>()
+        assertEquals(d2.id, moved.userId); assertEquals(v2.id, moved.vehicleId); assertEquals("Sam", moved.driver)
+        assertTrue(c.get("/api/vehicles/${v2.id}/series?k=rpm&from=0&bucket=60000") { auth() }.body<List<List<Double>>>().isNotEmpty())
+        assertTrue(c.get("/api/vehicles/${v.id}/series?k=rpm&from=0&bucket=60000") { auth() }.body<List<List<Double>>>().isEmpty())
+
+        // Odometer: a confirmed reading plus trip distance since. An older confirmation can't overwrite it.
+        val now = System.currentTimeMillis()
+        c.put("/api/vehicles/${v2.id}") { auth(); setBody(v2.copy(odometerKm = 1000.0, odometerConfirmedAt = 500)) }
+        var est = c.get("/api/vehicles") { auth() }.body<List<VehicleDto>>().first { it.id == v2.id }
+        assertEquals(1000.0 + trip.summary!!.distanceKm, est.odometerEstKm!!, 0.001)
+        assertEquals("confirmed", est.odometerAnchorSource)
+        c.put("/api/vehicles/${v2.id}") { auth(); setBody(v2.copy(odometerKm = 5.0, odometerConfirmedAt = 100)) }
+        est = c.get("/api/vehicles") { auth() }.body<List<VehicleDto>>().first { it.id == v2.id }
+        assertEquals(1000.0, est.odometerKm)
+
+        // Maintenance: suggested schedule, mark done, status.
+        val items = c.post("/api/vehicles/${v2.id}/maintenance/suggested") { auth() }.body<List<MaintenanceItem>>()
+        assertTrue(items.all { it.status == "unknown" })
+        val oil = items.first { it.name == "Oil change" }
+        val done = c.post("/api/maintenance/${oil.id}/done") { auth(); setBody(MaintenanceDone(now - 200L * 86_400_000, odometerKm = 900.0)) }.body<MaintenanceItem>()
+        assertEquals("due", done.status) // 182-day interval ran out
+        c.post("/api/events") { auth(); setBody(EventDto("e-oil", v2.id, t = now, type = EventTypes.MAINTENANCE, data = kotlinx.serialization.json.buildJsonObject { put("kind", kotlinx.serialization.json.JsonPrimitive("oil change")) })) }
+        val after = c.get("/api/vehicles/${v2.id}/maintenance") { auth() }.body<List<MaintenanceItem>>().first { it.id == oil.id }
+        assertEquals("ok", after.status); assertEquals(now, after.lastAt)
     }
 }

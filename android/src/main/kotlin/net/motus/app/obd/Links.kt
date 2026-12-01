@@ -47,9 +47,16 @@ class BluetoothLink private constructor(private val socket: BluetoothSocket) : L
     companion object {
         private val SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
-        /** Connects over classic Bluetooth serial. The adapter must be paired in Android settings first. */
+        /** Which socket kind worked last per adapter, so background probes try only that one. */
+        private val worked = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+        /**
+         * Connects over classic Bluetooth serial. The adapter must be paired in Android settings first.
+         * [quick]: try only the socket kind that worked before (a background probe of an absent adapter
+         * then costs one page timeout, about 5 s, instead of three).
+         */
         @SuppressLint("MissingPermission")
-        suspend fun connect(mac: String): BluetoothLink = withContext(Dispatchers.IO) {
+        suspend fun connect(mac: String, quick: Boolean = false): BluetoothLink = withContext(Dispatchers.IO) {
             val adapter = BluetoothAdapter.getDefaultAdapter() ?: throw IOException("this phone has no Bluetooth")
             if (!adapter.isEnabled) throw IOException("Bluetooth is off")
             val device = adapter.getRemoteDevice(mac)
@@ -60,9 +67,10 @@ class BluetoothLink private constructor(private val socket: BluetoothSocket) : L
                 { device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType).invoke(device, 1) as BluetoothSocket },
             )
             var last: Exception? = null
-            for (make in attempts) {
-                val s = runCatching { make() }.getOrElse { last = it as? Exception; null } ?: continue
-                try { s.connect(); return@withContext BluetoothLink(s) }
+            val order = worked[mac]?.let { w -> if (quick) listOf(w) else listOf(w) + attempts.indices.filter { it != w } } ?: attempts.indices.toList()
+            for (i in order) {
+                val s = runCatching { attempts[i]() }.getOrElse { last = it as? Exception; null } ?: continue
+                try { s.connect(); worked[mac] = i; return@withContext BluetoothLink(s) }
                 catch (e: Exception) { last = e; runCatching { s.close() } }
             }
             throw IOException("couldn't connect to the adapter (${last?.message ?: "unknown error"}). Is it plugged in and paired?")

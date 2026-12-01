@@ -24,8 +24,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             MotusTheme {
                 var signedIn by remember { mutableStateOf(app.prefs.token != null) }
-                if (!signedIn) LoginScreen(app) { signedIn = true }
-                else Main(app) { signedIn = false }
+                PermissionGate(app) {
+                    if (!signedIn) LoginScreen(app) { signedIn = true }
+                    else {
+                        LaunchedEffect(Unit) {
+                            if (app.prefs.autoStart) Drive.watch(this@MainActivity)
+                            MaintenanceReminders.check(app)
+                        }
+                        Main(app) { signedIn = false }
+                    }
+                }
                 // Once per update: show the changelog entries added since the version last seen.
                 var notes by remember {
                     val seen = app.prefs.seenVersionCode

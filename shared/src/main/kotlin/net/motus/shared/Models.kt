@@ -28,10 +28,50 @@ data class VehicleDto(
     val adapterMac: String? = null,
     val displacementL: Double? = null,
     val tankL: Double? = null,
-    /** Last known odometer reading, km. */
+    /** Odometer reading the user last confirmed, km. */
     val odometerKm: Double? = null,
     val notes: String = "",
+    /** When [odometerKm] was confirmed. A PUT changes the odometer only when this is newer than the stored one. */
+    val odometerConfirmedAt: Long? = null,
+    /** Server-computed: the latest reading (confirmed, logged or from the car) plus trip distance since. Read-only. */
+    val odometerEstKm: Double? = null,
+    /** Server-computed: when and how the reading behind [odometerEstKm] was taken ("confirmed", "log", "car"). */
+    val odometerAnchorAt: Long? = null,
+    val odometerAnchorSource: String? = null,
+    /** Server-computed: trip distance added since that reading. */
+    val kmSinceAnchor: Double? = null,
 )
+
+/** Changes to a trip's driver and/or car. */
+@Serializable data class TripEdit(val userId: Long? = null, val vehicleId: Long? = null)
+
+/** Admin edit of a user. [password] is set only when it should change. */
+@Serializable data class UserEdit(val username: String, val displayName: String, val isAdmin: Boolean, val password: String? = null)
+
+/**
+ * A recurring maintenance task for one vehicle, due every [intervalKm] and/or [intervalDays].
+ * Status fields are computed by the server from the last time it was done and the estimated odometer.
+ */
+@Serializable
+data class MaintenanceItem(
+    val id: Long = 0,
+    val vehicleId: Long = 0,
+    val name: String,
+    val intervalKm: Double? = null,
+    val intervalDays: Int? = null,
+    val lastKm: Double? = null,
+    val lastAt: Long? = null,
+    val notes: String = "",
+    /** "ok", "soon", "due" or "unknown" (never recorded as done). */
+    val status: String = "unknown",
+    val dueKm: Double? = null,
+    val dueAt: Long? = null,
+    val remainingKm: Double? = null,
+    val remainingDays: Double? = null,
+)
+
+/** "Mark done": logs a maintenance entry and restarts the item's interval. */
+@Serializable data class MaintenanceDone(val t: Long, val odometerKm: Double? = null, val cost: Double? = null, val notes: String = "")
 
 @Serializable
 data class Sample(val t: Long, val k: String, val v: Double)

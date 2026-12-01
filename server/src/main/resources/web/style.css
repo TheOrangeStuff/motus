@@ -4,6 +4,8 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+/* Without this, display:flex on .row beats the hidden attribute (fields for other log types showed through). */
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 a { color: var(--accent); text-decoration: none; }
 header { position: sticky; top: 0; z-index: 1000; display: flex; gap: 18px; align-items: center; padding: 10px 18px;
@@ -45,7 +47,24 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color:
 .err { color: var(--bad); min-height: 1.4em; }
 .empty { color: var(--muted); padding: 30px; text-align: center; }
 .help { color: var(--muted); font-size: 13px; margin: -4px 0 10px; }
+.row + .help { margin-top: 12px; }
 .u-legend { font-size: 12px; } .uplot { font-family: inherit; }
+/* Legend keys as short coloured lines (dashed series stay dashed) instead of hollow boxes. */
+.u-legend .u-marker { width: 16px !important; height: 0 !important; border-width: 3px 0 0 0 !important; background: none !important;
+  border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+th.sortable { cursor: pointer; user-select: none; } th.sortable:hover { color: var(--text); }
+th[data-sort="asc"]::after { content: " ▲"; font-size: 10px; } th[data-sort="desc"]::after { content: " ▼"; font-size: 10px; }
+td select { padding: 3px 6px; }
+td.actions { text-align: right; }
+td.wrap { white-space: normal; min-width: 140px; }
+button.small { padding: 3px 9px; font-size: 13px; }
+.badge.warn { background: rgba(255,179,71,.18); color: var(--warm); } .badge.good { background: rgba(63,185,80,.18); color: #6fdc80; }
+b.warn { color: var(--warm); font-weight: 600; }
+nav .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--bad); color: #fff; font-size: 11px; text-align: center; line-height: 18px; }
+label.check { flex-direction: row; align-items: center; gap: 6px; padding-bottom: 8px; }
+.row.pw { flex-wrap: nowrap; gap: 4px; }
+.panel.sub { background: var(--panel2); margin-top: 12px; }
+form.tripedit { padding: 10px 14px; }
 .leaflet-container { background: #1b2330; }
 .md h1, .md h2, .md h3 { font-size: 15px; margin: 12px 0 6px; color: var(--text); }
 .md p { margin: 6px 0; } .md ul { margin: 6px 0; padding-left: 20px; } .md li { margin: 3px 0; }

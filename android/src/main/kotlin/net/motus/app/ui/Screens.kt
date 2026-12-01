@@ -122,18 +122,15 @@ fun DriveScreen(app: MotusApp, modifier: Modifier) {
         onPauseOrDispose { }
     }
 
-    // Ask for Bluetooth (+ location for the map, notifications for the drive notice) up front,
-    // because the paired-device list can't be read without it.
+    // The permission gate (PermissionGate.kt) has already made sure of Bluetooth and location.
     val needed = buildList {
         add(Manifest.permission.BLUETOOTH_CONNECT)
         add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         btGranted = granted(Manifest.permission.BLUETOOTH_CONNECT); gpsGranted = granted(Manifest.permission.ACCESS_FINE_LOCATION); refresh++
         permMsg = if (!btGranted) "Mōtus needs the Nearby devices permission to see and talk to the adapter." else null
     }
-    LaunchedEffect(Unit) { val missing = needed.filterNot(::granted); if (missing.isNotEmpty()) { if (Manifest.permission.ACCESS_FINE_LOCATION in missing) app.prefs.askedGps = true; permLauncher.launch(missing.toTypedArray()) } }
 
     val bonded = remember(btGranted, refresh, st.status) {
         if (!btGranted) emptyList()
@@ -179,14 +176,8 @@ fun DriveScreen(app: MotusApp, modifier: Modifier) {
                     Text("This lists devices paired with the phone. Pick your OBD adapter.", color = Muted, fontSize = 12.sp)
                 }
             }
-            if (!gpsGranted) Section("Location") {
-                Text("Allow precise location so drives are recorded with a GPS track for the map. Drives still record without it.", color = Warm, fontSize = 13.sp)
-                OutlinedButton(onClick = {
-                    if (ActivityCompat.shouldShowRequestPermissionRationale(ctx as android.app.Activity, Manifest.permission.ACCESS_FINE_LOCATION) || !app.prefs.askedGps) {
-                        app.prefs.askedGps = true
-                        permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                    } else ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
-                }) { Text("Allow location") }
+            if (st.watching) Section("Auto-start") {
+                Text("On: Mōtus connects and records by itself when an engine starts near one of your adapters. You can also connect by hand below.", color = Good, fontSize = 13.sp)
             }
             st.error?.let { Text(it, color = Bad) }
             st.message?.let { Text(it, color = Muted) }
@@ -434,7 +425,7 @@ fun LogScreen(app: MotusApp, modifier: Modifier) {
                 OutlinedTextField(price, { price = it }, label = { Text("Cost ($)") }, singleLine = true, keyboardOptions = numKb, modifier = Modifier.fillMaxWidth())
             }
             EventTypes.MAINTENANCE -> {
-                Picker(listOf("Oil change", "Tire rotation", "Air filter", "Spark plugs", "Battery", "Brakes", "Coolant", "Other").map { it to it }, kind) { kind = it }
+                Picker(listOf("Oil change", "Tire pressure check", "Tire rotation", "Air filter", "Cabin air filter", "Brakes", "Battery", "Wiper blades", "Coolant", "Transmission fluid", "Spark plugs", "Other").map { it to it }, kind) { kind = it }
                 OutlinedTextField(price, { price = it }, label = { Text("Cost ($)") }, singleLine = true, keyboardOptions = numKb, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -525,6 +516,27 @@ fun SettingsScreen(app: MotusApp, modifier: Modifier, onSignOut: () -> Unit) {
                 }
                 Switch(ThemeState.pureBlack, { ThemeState.pureBlack = it; app.prefs.pureBlack = it })
             }
+        }
+        Section("Auto-start") {
+            var auto by remember { mutableStateOf(app.prefs.autoStart) }
+            var tick by remember { mutableIntStateOf(0) }
+            LifecycleResumeEffect(Unit) { tick++; onPauseOrDispose { } }
+            val unrestricted = remember(tick) { net.motus.app.Permissions.batteryUnrestricted(ctx) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Start recording by itself")
+                    Text("Watches in the background and connects when the engine starts. It checks each paired adapter about once a minute by reading the battery voltage (above 13.2 V means the alternator is charging).", color = Muted, fontSize = 12.sp)
+                }
+                Switch(auto, { auto = it; app.prefs.autoStart = it; if (it) Drive.watch(ctx) else Drive.unwatch(ctx) })
+            }
+            if (auto && !unrestricted) {
+                Text("Battery: Android may pause Mōtus in the background and miss drives. Allow it to run unrestricted.", color = Warm, fontSize = 13.sp)
+                OutlinedButton(onClick = {
+                    @SuppressLint("BatteryLife")
+                    val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+                    runCatching { ctx.startActivity(i) }
+                }) { Text("Allow background use") }
+            } else if (auto) Text("Background use allowed.", color = Good, fontSize = 12.sp)
         }
         Section("Units") {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -25,14 +25,24 @@ class MotusApp : Application() {
         net.motus.app.ui.ThemeState.pureBlack = prefs.pureBlack
         api = Api(prefs)
         uploader = Uploader(Queue(this), api, prefs, scope)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Drive recording", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Shown while Mōtus is connected to your car"
+            })
+        nm.createNotificationChannel(
+            NotificationChannel(WATCH_CHANNEL, "Watching for your car", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Quiet notice while Mōtus waits to start recording by itself"
+            })
+        nm.createNotificationChannel(
+            NotificationChannel(MaintenanceReminders.CHANNEL, "Maintenance reminders", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Oil changes, tire pressure and other service coming due"
             })
     }
 
     companion object {
         const val CHANNEL = "drive"
+        const val WATCH_CHANNEL = "watch"
         lateinit var instance: MotusApp; private set
     }
 }

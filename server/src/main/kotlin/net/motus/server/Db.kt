@@ -88,6 +88,16 @@ class Db(dataDir: File) {
             s.executeUpdate("CREATE UNIQUE INDEX scans_vehicle ON scans(vehicle_id, taken_at)")
             s.executeUpdate("PRAGMA user_version=3")
         }
+        if (version < 4) createStatement().use { s ->
+            s.executeUpdate("ALTER TABLE vehicles ADD COLUMN odo_confirmed_at INTEGER")
+            // Readings saved before this version came from the garage form or a log entry; date them conservatively.
+            s.executeUpdate("UPDATE vehicles SET odo_confirmed_at=created_at WHERE odometer_km IS NOT NULL")
+            s.executeUpdate("""CREATE TABLE maintenance(id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, interval_km REAL, interval_days INTEGER, last_km REAL, last_at INTEGER,
+                notes TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)""")
+            s.executeUpdate("CREATE INDEX maintenance_vehicle ON maintenance(vehicle_id)")
+            s.executeUpdate("PRAGMA user_version=4")
+        }
     }
 
     // ---------- helpers ----------
@@ -139,6 +149,21 @@ class Db(dataDir: File) {
         exec("DELETE FROM tokens WHERE user_id=?", userId)
     }
 
+    /** Returns an error message, or null when saved. */
+    fun updateUser(id: Long, e: UserEdit, pwHash: String?): String? = tx {
+        val cur = one("SELECT * FROM users WHERE id=?", id, map = ::userRow) ?: return@tx "no such user"
+        if (cur.dto.isAdmin && !e.isAdmin && (one("SELECT COUNT(*) c FROM users WHERE is_admin=1") { it.getInt("c") } ?: 0) <= 1)
+            return@tx "there must be at least one admin"
+        val clash = one("SELECT id FROM users WHERE username=? AND id<>?", e.username, id) { it.getLong("id") }
+        if (clash != null) return@tx "username taken"
+        exec("UPDATE users SET username=?, display_name=?, is_admin=? WHERE id=?", e.username, e.displayName.ifBlank { e.username }, e.isAdmin, id)
+        if (pwHash != null) {
+            exec("UPDATE users SET pw_hash=? WHERE id=?", pwHash, id)
+            exec("DELETE FROM tokens WHERE user_id=?", id)
+        }
+        null
+    }
+
     fun deleteUser(id: Long) = tx {
         exec("UPDATE trips SET user_id=(SELECT MIN(id) FROM users WHERE is_admin=1 AND id<>?) WHERE user_id=?", id, id)
         exec("DELETE FROM users WHERE id=?", id)
@@ -161,25 +186,66 @@ class Db(dataDir: File) {
         id = rs.getLong("id"), name = rs.getString("name"), make = rs.getString("make"), model = rs.getString("model"),
         year = rs.int("year"), vin = rs.getString("vin"), adapterMac = rs.getString("adapter_mac"),
         displacementL = rs.dbl("displacement_l"), tankL = rs.dbl("tank_l"), odometerKm = rs.dbl("odometer_km"),
-        notes = rs.getString("notes"),
+        notes = rs.getString("notes"), odometerConfirmedAt = rs.lng("odo_confirmed_at"),
     )
 
-    fun vehicles(): List<VehicleDto> = q { list("SELECT * FROM vehicles WHERE archived=0 ORDER BY name", map = ::vehicle) }
-    fun vehicle(id: Long): VehicleDto? = q { one("SELECT * FROM vehicles WHERE id=? AND archived=0", id, map = ::vehicle) }
+    private fun Connection.withOdometer(v: VehicleDto): VehicleDto {
+        val o = odometerAt(v.id, now()) ?: return v
+        return v.copy(odometerEstKm = o.km, odometerAnchorAt = o.anchorAt, odometerAnchorSource = o.source, kmSinceAnchor = o.added)
+    }
+
+    fun vehicles(): List<VehicleDto> = q { list("SELECT * FROM vehicles WHERE archived=0 ORDER BY name", map = ::vehicle).map { withOdometer(it) } }
+    fun vehicle(id: Long): VehicleDto? = q { one("SELECT * FROM vehicles WHERE id=? AND archived=0", id, map = ::vehicle)?.let { withOdometer(it) } }
+
+    data class Odometer(val km: Double, val anchorAt: Long, val source: String, val added: Double)
+
+    /** Distance from finished trip summaries that started in (after, upTo]. */
+    private fun Connection.tripKm(vehicleId: Long, after: Long, upTo: Long): Double =
+        one("""SELECT COALESCE(SUM(json_extract(summary, '$.distanceKm')), 0) d FROM trips
+            WHERE vehicle_id=? AND summary IS NOT NULL AND started_at>? AND started_at<=?""", vehicleId, after, upTo) { it.getDouble("d") } ?: 0.0
+
+    /**
+     * Estimated odometer at time [t]: the nearest reading at or before [t] (confirmed in the garage,
+     * logged with an entry, or reported by the car) plus trip distance since. With no earlier reading,
+     * works back from the first later one.
+     */
+    private fun Connection.odometerAt(vehicleId: Long, t: Long): Odometer? {
+        data class A(val t: Long, val km: Double, val src: String)
+        val anchors = buildList {
+            one("SELECT odometer_km, odo_confirmed_at FROM vehicles WHERE id=?", vehicleId) { rs ->
+                val km = rs.dbl("odometer_km"); val at = rs.lng("odo_confirmed_at")
+                if (km != null && at != null) A(at, km, "confirmed") else null
+            }?.let { add(it) }
+            addAll(list("SELECT t, odometer_km FROM events WHERE vehicle_id=? AND odometer_km IS NOT NULL", vehicleId) { A(it.getLong("t"), it.getDouble("odometer_km"), "log") })
+            one("""SELECT s.t, s.v FROM samples s JOIN trips tr ON tr.id=s.trip_id WHERE tr.vehicle_id=? AND s.k='odometer'
+                ORDER BY s.t DESC LIMIT 1""", vehicleId) { A(it.getLong("t"), it.getDouble("v"), "car") }?.let { add(it) }
+        }
+        if (anchors.isEmpty()) return null
+        val before = anchors.filter { it.t <= t }.maxByOrNull { it.t }
+        if (before != null) { val add = tripKm(vehicleId, before.t, t); return Odometer(before.km + add, before.t, before.src, add) }
+        val after = anchors.minBy { it.t }
+        val back = tripKm(vehicleId, t, after.t)
+        return Odometer(after.km - back, after.t, after.src, -back)
+    }
+
+    fun odometerAtTime(vehicleId: Long, t: Long): Double? = q { odometerAt(vehicleId, t)?.km }
 
     fun saveVehicle(v: VehicleDto): VehicleDto = q {
         val id = if (v.id == 0L) {
-            exec("""INSERT INTO vehicles(name, make, model, year, vin, adapter_mac, displacement_l, tank_l, odometer_km, notes, created_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)""", v.name, v.make, v.model, v.year, v.vin, v.adapterMac?.uppercase(),
-                v.displacementL, v.tankL, v.odometerKm, v.notes, now())
+            exec("""INSERT INTO vehicles(name, make, model, year, vin, adapter_mac, displacement_l, tank_l, odometer_km, odo_confirmed_at, notes, created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", v.name, v.make, v.model, v.year, v.vin, v.adapterMac?.uppercase(),
+                v.displacementL, v.tankL, v.odometerKm, if (v.odometerKm != null) v.odometerConfirmedAt ?: now() else null, v.notes, now())
             one("SELECT last_insert_rowid() id") { it.getLong("id") }!!
         } else {
-            exec("""UPDATE vehicles SET name=?, make=?, model=?, year=?, vin=?, adapter_mac=?, displacement_l=?, tank_l=?,
-                odometer_km=?, notes=? WHERE id=?""", v.name, v.make, v.model, v.year, v.vin, v.adapterMac?.uppercase(),
-                v.displacementL, v.tankL, v.odometerKm, v.notes, v.id)
+            exec("""UPDATE vehicles SET name=?, make=?, model=?, year=?, vin=?, adapter_mac=?, displacement_l=?, tank_l=?, notes=? WHERE id=?""",
+                v.name, v.make, v.model, v.year, v.vin, v.adapterMac?.uppercase(), v.displacementL, v.tankL, v.notes, v.id)
+            // Only a newer confirmation changes the odometer, so a phone resending a cached vehicle can't undo one.
+            if (v.odometerKm != null && v.odometerConfirmedAt != null)
+                exec("UPDATE vehicles SET odometer_km=?, odo_confirmed_at=? WHERE id=? AND COALESCE(odo_confirmed_at, 0) < ?",
+                    v.odometerKm, v.odometerConfirmedAt, v.id, v.odometerConfirmedAt)
             v.id
         }
-        one("SELECT * FROM vehicles WHERE id=?", id, map = ::vehicle)!!
+        withOdometer(one("SELECT * FROM vehicles WHERE id=?", id, map = ::vehicle)!!)
     }
 
     fun archiveVehicle(id: Long) = q { exec("UPDATE vehicles SET archived=1 WHERE id=?", id) }
@@ -268,6 +334,24 @@ class Db(dataDir: File) {
 
     fun deleteTrip(id: String) = q { exec("DELETE FROM trips WHERE id=?", id) }
 
+    /** Reassigns a trip's driver and/or car. Rolled-up minutes of the trip move with it. */
+    fun editTrip(id: String, e: TripEdit) = tx {
+        val t = one("$tripSelect WHERE t.id=?", id, map = ::trip) ?: return@tx
+        e.userId?.let { exec("UPDATE trips SET user_id=? WHERE id=?", it, id) }
+        val nv = e.vehicleId
+        if (nv != null && nv != t.vehicleId) {
+            exec("UPDATE trips SET vehicle_id=? WHERE id=?", nv, id)
+            exec("UPDATE insights SET vehicle_id=? WHERE trip_id=?", nv, id)
+            val from = t.startedAt / 60000; val to = (t.endedAt ?: t.lastDataAt ?: t.startedAt) / 60000
+            exec("""INSERT INTO rollups(vehicle_id, k, minute, n, mn, mx, avg)
+                SELECT ?, k, minute, n, mn, mx, avg FROM rollups WHERE vehicle_id=? AND minute BETWEEN ? AND ?
+                ON CONFLICT(vehicle_id, k, minute) DO UPDATE SET
+                  avg=(rollups.avg*rollups.n + excluded.avg*excluded.n)/(rollups.n+excluded.n),
+                  n=rollups.n+excluded.n, mn=MIN(rollups.mn, excluded.mn), mx=MAX(rollups.mx, excluded.mx)""", nv, t.vehicleId, from, to)
+            exec("DELETE FROM rollups WHERE vehicle_id=? AND minute BETWEEN ? AND ?", t.vehicleId, from, to)
+        }
+    }
+
     data class TripWork(val id: String, val startedAt: Long, val endedAt: Long?, val rolled: Boolean)
 
     fun dirtyTrips(quietBefore: Long): List<TripWork> = q {
@@ -345,10 +429,51 @@ class Db(dataDir: File) {
         exec("""INSERT INTO events(id, vehicle_id, user_id, t, type, odometer_km, data, created_at) VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET t=excluded.t, type=excluded.type, odometer_km=excluded.odometer_km, data=excluded.data""",
             e.id, e.vehicleId, userId, e.t, e.type, e.odometerKm, MotusJson.encodeToString(e.data), now())
-        if (e.odometerKm != null) exec("UPDATE vehicles SET odometer_km=MAX(COALESCE(odometer_km,0), ?) WHERE id=?", e.odometerKm, e.vehicleId)
+        // A logged service whose kind matches a maintenance item restarts that item's interval.
+        if (e.type == EventTypes.MAINTENANCE) {
+            val kind = (e.data["kind"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            if (kind != null) {
+                val km = e.odometerKm ?: odometerAt(e.vehicleId, e.t)?.km
+                exec("""UPDATE maintenance SET last_at=?, last_km=? WHERE vehicle_id=? AND name=? COLLATE NOCASE
+                    AND COALESCE(last_at, 0) <= ?""", e.t, km, e.vehicleId, kind, e.t)
+            }
+        }
     }
 
     fun deleteEvent(id: String) = q { exec("DELETE FROM events WHERE id=?", id) }
+
+    // ---------- maintenance ----------
+    private fun Connection.maintenanceItem(rs: ResultSet, odoNow: Double?): MaintenanceItem {
+        val it = MaintenanceItem(id = rs.getLong("id"), vehicleId = rs.getLong("vehicle_id"), name = rs.getString("name"),
+            intervalKm = rs.dbl("interval_km"), intervalDays = rs.int("interval_days"), lastKm = rs.dbl("last_km"),
+            lastAt = rs.lng("last_at"), notes = rs.getString("notes"))
+        return Maintenance.status(it, odoNow, now())
+    }
+
+    fun maintenance(vehicleId: Long): List<MaintenanceItem> = q {
+        val odo = odometerAt(vehicleId, now())?.km
+        list("SELECT * FROM maintenance WHERE vehicle_id=? ORDER BY name", vehicleId) { maintenanceItem(it, odo) }
+    }
+
+    fun maintenanceItem(id: Long): MaintenanceItem? = q {
+        val vid = one("SELECT vehicle_id FROM maintenance WHERE id=?", id) { it.getLong("vehicle_id") } ?: return@q null
+        val odo = odometerAt(vid, now())?.km
+        one("SELECT * FROM maintenance WHERE id=?", id) { maintenanceItem(it, odo) }
+    }
+
+    fun saveMaintenance(m: MaintenanceItem): Long = q {
+        if (m.id == 0L) {
+            exec("INSERT INTO maintenance(vehicle_id, name, interval_km, interval_days, last_km, last_at, notes, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                m.vehicleId, m.name, m.intervalKm, m.intervalDays, m.lastKm, m.lastAt, m.notes, now())
+            one("SELECT last_insert_rowid() id") { it.getLong("id") }!!
+        } else {
+            exec("UPDATE maintenance SET name=?, interval_km=?, interval_days=?, last_km=?, last_at=?, notes=? WHERE id=?",
+                m.name, m.intervalKm, m.intervalDays, m.lastKm, m.lastAt, m.notes, m.id)
+            m.id
+        }
+    }
+
+    fun deleteMaintenance(id: Long) = q { exec("DELETE FROM maintenance WHERE id=?", id) }
 
     // ---------- Claude insights ----------
     private fun insight(rs: ResultSet) = InsightDto(

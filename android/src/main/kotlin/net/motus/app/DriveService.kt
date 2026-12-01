@@ -56,6 +56,8 @@ data class DriveState(
     val scanSummary: String? = null,
     /** Set when the car refused to clear single codes, so the UI can offer clearing everything. */
     val clearOffer: ClearOffer? = null,
+    /** Auto-start is on: the service is watching for the engine to start. */
+    val watching: Boolean = false,
 )
 
 data class ClearOffer(val codes: List<String>, val reason: String)
@@ -83,6 +85,21 @@ object Drive {
         ctx.startService(Intent(ctx, DriveService::class.java).setAction(DriveService.STOP))
     }
 
+    /** Starts (or pokes) the background watch that connects by itself when the engine starts. */
+    fun watch(ctx: Context) {
+        runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, DriveService::class.java).setAction(DriveService.WATCH)) }
+            .onFailure { android.util.Log.w("motus", "couldn't start the watch: $it") }
+    }
+
+    fun unwatch(ctx: Context) {
+        if (_state.value.watching || _state.value.status != Status.IDLE)
+            ctx.startService(Intent(ctx, DriveService::class.java).setAction(DriveService.UNWATCH))
+    }
+
+    /** Something happened that makes the car likely nearby (charger, car stereo, screen on): probe now. */
+    internal val nudges = Channel<Unit>(Channel.CONFLATED)
+    fun nudge() { nudges.trySend(Unit) }
+
     fun request(r: DriveRequest) { requests.trySend(r) }
 
     fun dismissClearOffer() { _state.update { it.copy(clearOffer = null) } }
@@ -107,13 +124,23 @@ class DriveService : LifecycleService() {
             START -> {
                 if (job?.isActive == true) return START_NOT_STICKY
                 goForeground("Connecting to the adapter…")
-                val adapter = intent.getStringExtra("adapter") ?: return START_NOT_STICKY.also { stopSelf() }
+                val adapter = intent.getStringExtra("adapter") ?: return START_NOT_STICKY.also { if (!watching) stopSelf() }
                 val vehicleId = intent.getLongExtra("vehicle", -1)
                 job = lifecycleScope.launch { run(adapter, vehicleId) }
             }
-            STOP -> { job?.cancel(); if (job == null) stopSelf() }
+            STOP -> {
+                // Disconnecting by hand while the engine runs shouldn't be undone by the watch a minute later.
+                if (job?.isActive == true) holdUntilEngineOff()
+                job?.cancel(); if (job == null && !watching) stopSelf()
+            }
+            WATCH -> {
+                if (!watching) startWatch() else Drive.nudge()
+                return START_STICKY
+            }
+            UNWATCH -> stopWatch()
+            else -> if (intent == null && app.prefs.autoStart) { startWatch(); return START_STICKY } // restarted by the system
         }
-        return START_NOT_STICKY
+        return if (watching) START_STICKY else START_NOT_STICKY
     }
 
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
@@ -122,6 +149,103 @@ class DriveService : LifecycleService() {
         var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         if (hasPerm(Manifest.permission.ACCESS_FINE_LOCATION)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         startForeground(NOTIFY_ID, notification(text), type)
+    }
+
+    // ---------- watch: connect by itself when the engine starts ----------
+    private var watching = false
+    private var watchJob: Job? = null
+    /** Set after a session ends (or a manual disconnect) until the adapter shows the engine has stopped. */
+    private var holdSince = 0L
+
+    private fun holdUntilEngineOff() { holdSince = System.currentTimeMillis() }
+
+    private val triggers = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { Drive.nudge() }
+    }
+
+    private fun watchNotification(text: String): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, MotusApp.WATCH_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notify).setContentTitle("Mōtus").setContentText(text)
+            .setContentIntent(open).setOngoing(true).build()
+    }
+
+    private fun startWatch() {
+        if (!hasPerm(Manifest.permission.BLUETOOTH_CONNECT)) {
+            // Started with startForegroundService, so it must go foreground before stopping or Android kills the app.
+            if (job == null) { runCatching { startForeground(NOTIFY_ID, watchNotification("Mōtus needs Bluetooth access")) }; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+            return
+        }
+        watching = true
+        if (job?.isActive != true)
+            startForeground(NOTIFY_ID, watchNotification("Watching for your car · starts recording when the engine starts"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        set { it.copy(watching = true) }
+        ContextCompat.registerReceiver(this, triggers, android.content.IntentFilter().apply {
+            addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED) // e.g. the car's stereo
+            addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        watchJob = lifecycleScope.launch { watchLoop() }
+    }
+
+    private fun stopWatch() {
+        if (!watching) { if (job == null) stopSelf(); return }
+        watching = false
+        watchJob?.cancel(); watchJob = null
+        runCatching { unregisterReceiver(triggers) }
+        WatchAlarm.cancel(this)
+        set { it.copy(watching = false) }
+        if (job?.isActive != true) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+    }
+
+    /** Adapters worth probing: the ones that live in a car, and the one picked last. */
+    private fun candidates(): List<String> = (app.prefs.vehicles.mapNotNull { it.adapterMac } + listOfNotNull(app.prefs.adapter))
+        .filter { it != Prefs.DEMO_ADAPTER }.map { it.uppercase() }.distinct()
+
+    /**
+     * Every ~40 s (sooner on a nudge), briefly connects to each known adapter and reads the battery
+     * voltage, which the adapter measures itself without waking the car's computers. Above 13.2 V the
+     * alternator is charging, so the engine is running: keep the connection and record. Probes are cheap
+     * when the adapter is out of range (one ~5 s Bluetooth page) and leave the car alone when it's parked.
+     */
+    private suspend fun watchLoop() {
+        var lastMaint = 0L
+        while (true) {
+            job?.join()
+            val now = System.currentTimeMillis()
+            if (now - lastMaint > 6 * 3_600_000L) { lastMaint = now; app.scope.launch { MaintenanceReminders.check(app) } }
+            if (holdSince > 0 && now - holdSince > 20 * 60_000) holdSince = 0
+            val bt = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+            if (bt?.isEnabled == true && app.prefs.token != null) {
+                val wl = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motus:probe").apply { acquire(30_000) }
+                try {
+                    for (mac in candidates()) {
+                        val link = probe(mac) ?: continue
+                        val vid = app.prefs.vehicles.firstOrNull { it.adapterMac.equals(mac, true) }?.id ?: app.prefs.vehicleId
+                        goForeground("Engine running · connecting…")
+                        job = lifecycleScope.launch { run(mac, vid, link, auto = true) }
+                        break
+                    }
+                } finally { if (wl.isHeld) wl.release() }
+                if (job?.isActive == true) continue
+            }
+            WatchAlarm.schedule(this, 60_000)
+            kotlinx.coroutines.withTimeoutOrNull(40_000) { Drive.nudges.receive() }
+        }
+    }
+
+    /** Returns an open link when the engine is running, else closes it and returns null. */
+    private suspend fun probe(mac: String): Link? {
+        val link = runCatching { BluetoothLink.connect(mac, quick = true) }.getOrNull() ?: return null
+        try {
+            link.send("ATZ", 3_000); link.send("ATE0")
+            val v = Elm.volts(link.send("ATRV"))
+            if (v != null && v < 13.0) holdSince = 0 // engine off: the hold has done its job
+            if (v != null && v >= 13.2 && holdSince == 0L) return link
+        } catch (_: Exception) { }
+        link.close()
+        return null
     }
 
     private fun notification(text: String): Notification {
@@ -145,13 +269,12 @@ class DriveService : LifecycleService() {
     private fun set(f: (DriveState) -> DriveState) = Drive._state.update(f)
 
     @SuppressLint("WakelockTimeout")
-    private suspend fun run(adapter: String, chosenVehicle: Long) {
-        val prefs = app.prefs
+    private suspend fun run(adapter: String, chosenVehicle: Long, opened: Link? = null, auto: Boolean = false) {
         var session: ObdSession? = null
         wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motus:drive").apply { acquire() }
-        set { DriveState(status = Status.CONNECTING, message = "Connecting to the adapter…") }
+        set { DriveState(status = Status.CONNECTING, message = if (auto) "Engine started · connecting…" else "Connecting to the adapter…", watching = watching) }
         try {
-            val link = if (adapter == Prefs.DEMO_ADAPTER) DemoLink() else BluetoothLink.connect(adapter)
+            val link = opened ?: if (adapter == Prefs.DEMO_ADAPTER) DemoLink() else BluetoothLink.connect(adapter)
             session = ObdSession(link)
             set { it.copy(message = "Talking to the car…") }
             session.init()
@@ -162,7 +285,7 @@ class DriveService : LifecycleService() {
             if (vehicle == null) throw ObdException("Pick or add a vehicle first.")
             notifyStatus("Connected to ${vehicle.name} · waiting for the engine", force = true)
             checkCodes(session, vehicle.id, logChanges = true)
-            Recorder(session, vehicle.id).run()
+            Recorder(session, vehicle.id, auto).run()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -172,8 +295,14 @@ class DriveService : LifecycleService() {
             stopGps()
             wake?.let { if (it.isHeld) it.release() }
             set { it.copy(status = Status.IDLE, tripId = null, message = it.message, busy = null) }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (watching) {
+                // Back to watching; don't reconnect until the adapter has seen the engine stop.
+                holdUntilEngineOff()
+                startForeground(NOTIFY_ID, watchNotification("Watching for your car · starts recording when the engine starts"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
             job = null
         }
     }
@@ -321,7 +450,7 @@ class DriveService : LifecycleService() {
      * Driving: poll every supported PID on a schedule, upload a batch every second.
      * Engine off for 2 minutes ends the trip; 10 minutes of standby disconnects.
      */
-    private inner class Recorder(val session: ObdSession, val vehicleId: Long) {
+    private inner class Recorder(val session: ObdSession, val vehicleId: Long, val auto: Boolean = false) {
         val plan = Pids.plan(session.supported)
         val fast = plan.filter { it.rate == Rate.FAST }
         val medium = plan.filter { it.rate == Rate.MEDIUM }
@@ -373,6 +502,7 @@ class DriveService : LifecycleService() {
             tripId = null; stopGps(); standbySince = System.currentTimeMillis()
             set { it.copy(status = Status.STANDBY, tripId = null, tripStartedAt = null, message = "Drive saved") }
             notifyStatus("Drive saved · waiting for the engine", force = true)
+            app.scope.launch { delay(90_000); MaintenanceReminders.check(app, force = true) } // after the trip's summary (and distance) is in
         }
 
         suspend fun handleRequests() {
@@ -416,7 +546,9 @@ class DriveService : LifecycleService() {
                     session.battery()?.let { record("batt", it) }
                     if (rpm != null) record("rpm", rpm)
                     if (rpm != null && rpm >= 400) { startTrip(now); continue }
-                    if (now - standbySince > 10 * 60_000) { set { it.copy(message = "Disconnected after 10 minutes with the engine off") }; return }
+                    // Started by the watch: let the adapter (and the car's battery) rest sooner.
+                    val limit = if (auto) 5 else 10
+                    if (now - standbySince > limit * 60_000L) { set { it.copy(message = "Disconnected after $limit minutes with the engine off") }; return }
                     delay(150)
                 } else {
                     for (d in fast) session.read(d)?.let { record(d.key, it) }
@@ -449,6 +581,8 @@ class DriveService : LifecycleService() {
 
     override fun onDestroy() {
         job?.cancel()
+        if (watching) { runCatching { unregisterReceiver(triggers) }; set { it.copy(watching = false) } }
+        watchJob?.cancel()
         stopGps()
         wake?.let { if (it.isHeld) it.release() }
         super.onDestroy()
@@ -457,6 +591,8 @@ class DriveService : LifecycleService() {
     companion object {
         const val START = "net.motus.app.START"
         const val STOP = "net.motus.app.STOP"
+        const val WATCH = "net.motus.app.WATCH"
+        const val UNWATCH = "net.motus.app.UNWATCH"
         const val NOTIFY_ID = 1
     }
 }

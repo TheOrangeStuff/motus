@@ -75,6 +75,18 @@ class Prefs(ctx: Context) {
     fun awaitingReadySince(vehicleId: Long): Long = p.getLong("ready_$vehicleId", 0)
     fun setAwaitingReadySince(vehicleId: Long, t: Long) = p.edit().putLong("ready_$vehicleId", t).apply()
 
+    /** Watch in the background and start recording by itself when the engine starts. */
+    var autoStart: Boolean
+        get() = p.getBoolean("autoStart", true)
+        set(v) = p.edit().putBoolean("autoStart", v).apply()
+
+    /** When a maintenance reminder was last shown for an item ("<id>:<status>" -> time). */
+    fun maintenanceNotifiedAt(key: String): Long = p.getLong("mnt_$key", 0)
+    fun setMaintenanceNotifiedAt(key: String, t: Long) = p.edit().putLong("mnt_$key", t).apply()
+    var maintenanceCheckedAt: Long
+        get() = p.getLong("mntChecked", 0)
+        set(v) = p.edit().putLong("mntChecked", v).apply()
+
     fun signOut() = p.edit().remove("token").remove("user").apply()
 
     companion object {
